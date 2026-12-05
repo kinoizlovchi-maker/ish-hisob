@@ -1,0 +1,251 @@
+import Constants from 'expo-constants';
+import { router } from 'expo-router';
+import { Clock3, MapPin, ShieldCheck } from 'lucide-react-native';
+import { useRef, useState } from 'react';
+import { Alert, Image, Linking, StyleSheet, View } from 'react-native';
+
+import { SyncStatus } from '@/components/sync-status';
+import { ThemedText } from '@/components/themed-text';
+import { Badge, Button, Field, PageHeading, Panel, Screen, SectionTitle, Sheet, StateCard, layout } from '@/components/ui/primitives';
+import { checkPosition } from '@/core/shifts/gps';
+import { DEFAULT_HOURLY_RATE } from '@/core/shifts';
+import type { WorkplaceInput, WorkplaceRecord } from '@/data/repositories/contracts';
+import { useScopedWorkData } from '@/data/state/context';
+import { newRecordId } from '@/data/storage/ids';
+import { useTheme } from '@/hooks/use-theme';
+import { useWorkplaceLabel } from '@/hooks/use-workplace-label';
+import { useWorkRecords } from '@/hooks/use-work-records';
+import { useI18n, usePreferences } from '@/localization/preferences';
+import { authSession, useAuth } from '@/services/auth';
+import { shareExport } from '@/services/export-share';
+import { exportCloud, requestDeletionWithReauthentication } from '@/services/firebase/privacy';
+import { readFreshLocation } from '@/services/location';
+
+type ModalKind = 'label' | 'payday' | 'history' | 'export' | 'deletion';
+
+export default function ProfileScreen() {
+  const theme = useTheme();
+  const data = useScopedWorkData();
+  const workplace = useWorkRecords(data.workplace);
+  const settings = useWorkRecords(data.settings);
+  const auth = useAuth();
+  const user = auth.user;
+  const { t, date, money, language, error: translateError } = useI18n();
+  const preferences = usePreferences();
+  const { label, save: saveLabel } = useWorkplaceLabel();
+  const [draft, setDraft] = useState(label);
+  const [payday, setPayday] = useState('');
+  const [modal, setModal] = useState<ModalKind>();
+  const [history, setHistory] = useState<readonly WorkplaceRecord[]>([]);
+  const [historyLimit, setHistoryLimit] = useState(15);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
+  const [modalError, setModalError] = useState('');
+  const [deletionPending, setDeletionPending] = useState(false);
+  const lock = useRef(false);
+  const locationDraft = useRef<{ id: string; input: WorkplaceInput }>(undefined);
+  const current = workplace.data?.current;
+  const photo = user?.photoURL?.startsWith('https://') ? user.photoURL : undefined;
+
+  function sameUser() {
+    const state = authSession.getSnapshot();
+    return user ? state.mode === 'authenticated' && state.user?.uid === user.uid && state.user.projectId === user.projectId : state.mode === 'guest';
+  }
+
+  async function run(operation: () => Promise<void>, inModal = false) {
+    if (lock.current || !sameUser()) return;
+    lock.current = true;
+    setBusy(true);
+    setNotice('');
+    (inModal ? setModalError : setError)('');
+    try {
+      await operation();
+    } catch (cause) {
+      if (sameUser()) (inModal ? setModalError : setError)(translateError(cause));
+    } finally {
+      lock.current = false;
+      setBusy(false);
+    }
+  }
+
+  function open(kind: ModalKind) {
+    setModalError('');
+    setModal(kind);
+  }
+
+  function importGuest() {
+    void run(async () => {
+      const plan = await data.guestTransfer();
+      if (!sameUser()) return;
+      if (!plan.shifts.length && !plan.advances.length && !plan.workplace && plan.payday === null) {
+        setNotice(t('importEmpty'));
+        return;
+      }
+      Alert.alert(t('importGuest'), [
+        t('ledger') + ' · ' + plan.shifts.length, t('advances') + ' · ' + plan.advances.length,
+        t('workPlace') + ' · ' + Number(!!plan.workplace), t('period') + ' · ' + Number(plan.payday !== null),
+        t('importMessage'), data.sync ? t('importQueue') : '',
+      ].filter(Boolean).join('\n'), [
+        { text: t('cancel'), style: 'cancel' },
+        { text: t('confirm'), onPress: () => {
+          void run(async () => { await data.transferGuest(plan, sameUser); if (sameUser()) setNotice(t('imported')); });
+        } },
+      ]);
+    });
+  }
+
+  function updateLocation() {
+    void run(async () => {
+      if (!locationDraft.current) locationDraft.current = {
+        id: newRecordId(), input: checkPosition(await readFreshLocation(), Date.now()),
+      };
+      if (!sameUser()) return;
+      await data.saveWorkplace(locationDraft.current.id, locationDraft.current.input);
+      locationDraft.current = undefined;
+      setNotice(t('saved'));
+    });
+  }
+
+  function exportData(source: 'local' | 'cloud') {
+    void run(async () => {
+      if (source === 'cloud' && (!user || !data.sync)) { setModalError(t('cloudDisabled')); return; }
+      const payload = source === 'cloud' && user ? await exportCloud(user) : await data.exportLocal();
+      if (!sameUser()) return;
+      await shareExport(t('exportTitle'), payload);
+      if (sameUser()) setModal(undefined);
+    }, true);
+  }
+
+  function deleteAccount() {
+    void run(async () => {
+      if (!user || !data.sync) { setModalError(t('cloudDisabled')); return; }
+      const result = await requestDeletionWithReauthentication(user);
+      if (result === 'pending-review' && sameUser()) {
+        setDeletionPending(true);
+        setModal(undefined);
+      }
+    }, true);
+  }
+
+  return (
+    <Screen>
+      <PageHeading title={t('profile')} />
+      <StateCard error={error} />
+      {notice ? <ThemedText accessibilityLiveRegion="polite" type="smallBold" themeColor="actionText">{notice}</ThemedText> : null}
+      <Panel>
+        <SectionTitle>{t('account')}</SectionTitle>
+        <View style={layout.row}>
+          {photo ? <Image source={{ uri: photo }} style={styles.avatar} accessibilityLabel={t('photo')} />
+            : <View style={[styles.avatar, styles.initial, { backgroundColor: theme.accentSurface }]}><ThemedText themeColor="actionText">
+                {(user?.displayName || t('guest')).trim().slice(0, 1).toLocaleUpperCase()}</ThemedText></View>}
+          <View style={layout.grow}>
+            <ThemedText type="smallBold">{user?.displayName || (user ? 'Google' : t('guest'))}</ThemedText>
+            <ThemedText type="small" themeColor="textSecondary" selectable>{user?.email || (!user ? t('guestHint') : user.uid)}</ThemedText>
+          </View>
+        </View>
+        {user ? <>
+          <ThemedText type="small" themeColor="textSecondary" selectable>UID · {user.uid}</ThemedText>
+          <Button label={t('importGuest')} disabled={busy} onPress={importGuest} />
+          <Button tone="destructive" label={t('logOut')} disabled={busy} onPress={() => void authSession.signOut()} />
+        </> : auth.available ? <Button tone="primary" label={t('google')} onPress={() => router.push('/login')} />
+          : <ThemedText type="small" themeColor="textSecondary">{t('noFirebase')}</ThemedText>}
+        {auth.error && auth.available ? <StateCard error={language === 'uz' ? auth.error : t('workError')} /> : null}
+      </Panel>
+      <Panel>
+        <SectionTitle>{t('workSettings')}</SectionTitle>
+        <StateCard loading={workplace.loading || settings.loading} error={workplace.error || settings.error ? t('workError') : ''}
+          retry={() => Promise.all([workplace.retry(), settings.retry()])} />
+        <View style={layout.row}>
+          <MapPin size={21} color={theme.accent} />
+          <View style={layout.grow}>
+            <ThemedText type="smallBold">{label.name || (current ? t('workPlace') : t('noPlace'))}</ThemedText>
+            {label.address ? <ThemedText type="small" themeColor="textSecondary">{label.address}</ThemedText> : null}
+            {current ? <ThemedText type="small" themeColor="textSecondary">
+              {current.lat.toFixed(5)}, {current.lon.toFixed(5)} · ±{current.accuracy.toFixed(1)} m
+            </ThemedText> : null}
+          </View>
+        </View>
+        <Button label={t('edit') + ' · ' + t('workPlace')} disabled={busy || !workplace.data?.available}
+          onPress={() => { setDraft(label); open('label'); }} />
+        <View style={layout.section}>
+          <ThemedText type="smallBold">{t('gpsSettings')}</ThemedText>
+          <ThemedText type="small" themeColor="textSecondary">{t('gpsPolicy')}</ThemedText>
+          <Button label={t('setLocation')} disabled={busy || !workplace.data?.available} onPress={updateLocation} />
+          <Button label={t('gpsDevice')} onPress={() => void run(async () => { await Linking.openSettings(); })} />
+          <Button label={t('history')} disabled={busy || !workplace.data?.available} onPress={() => {
+            void run(async () => { setHistory(await data.workplaceHistory()); setHistoryLimit(15); open('history'); });
+          }} />
+        </View>
+        <View style={layout.row}>
+          <Clock3 size={18} color={theme.accent} />
+          <ThemedText type="small" style={layout.grow}>{t('rate')} · {money(DEFAULT_HOURLY_RATE)} / {t('durationHour')}</ThemedText>
+        </View>
+        <ThemedText type="small" themeColor="textSecondary">{t('ratePolicy')}</ThemedText>
+        <Button label={t('payday') + ' · ' + (settings.data?.current.payday ?? '—')} disabled={busy || !settings.data}
+          onPress={() => { setPayday(String(settings.data?.current.payday ?? 5)); open('payday'); }} />
+      </Panel>
+      <Panel>
+        <SectionTitle>{t('appearance')}</SectionTitle>
+        <View style={layout.wrap}>{(['system', 'light', 'dark'] as const).map(value =>
+          <Button key={value} selected={preferences.appearance === value} label={t(value)} disabled={busy}
+            onPress={() => void run(() => preferences.update({ appearance: value }))} />)}</View>
+        <ThemedText type="smallBold">{t('language')}</ThemedText>
+        <View style={layout.wrap}>{([['uz','O‘zbekcha'], ['ru','Русский'], ['en','English']] as const).map(([value, text]) =>
+          <Button key={value} selected={preferences.language === value} label={text} disabled={busy}
+            onPress={() => void run(() => preferences.update({ language: value }))} />)}</View>
+      </Panel>
+      <Panel>
+        <View style={layout.row}><ShieldCheck size={20} color={theme.accent} /><SectionTitle>{t('security')}</SectionTitle></View>
+        <SyncStatus sync={data.sync} />
+        <Button label={t('export')} onPress={() => open('export')} disabled={busy} />
+        {user ? <Button tone="destructive" label={t('deletion')} disabled={busy} onPress={() => open('deletion')} /> : null}
+        {deletionPending ? <Badge label={t('pendingReview')} /> : null}
+      </Panel>
+      <Panel>
+        <SectionTitle>{t('about')}</SectionTitle>
+        <ThemedText type="small">{t('version')} · {Constants.expoConfig?.version ?? '—'}</ThemedText>
+        {(['privacy','terms','help'] as const).map(key => <View key={key}>
+          <ThemedText type="smallBold">{t(key)}</ThemedText>
+          <ThemedText type="small" themeColor="textSecondary">{t('unavailable')}</ThemedText>
+        </View>)}
+      </Panel>
+      {modal ? <Sheet title={t(modal === 'label' ? 'workPlace' : modal === 'payday' ? 'period' : modal === 'history' ? 'history' : modal)}
+        busy={busy} onClose={() => setModal(undefined)}>
+        <StateCard error={modalError} />
+        {modal === 'label' ? <>
+          <Field label={t('placeName')} value={draft.name} maxLength={80} editable={!busy} onChangeText={name => setDraft({ ...draft, name })} />
+          <Field label={t('address')} value={draft.address} maxLength={180} editable={!busy} onChangeText={address => setDraft({ ...draft, address })} />
+          <Button tone="primary" label={t('save')} busy={busy} onPress={() => void run(async () => { await saveLabel(draft); setModal(undefined); setNotice(t('saved')); }, true)} />
+        </> : modal === 'payday' ? <>
+          <Field label={t('payday')} value={payday} keyboardType="number-pad" maxLength={2} editable={!busy} onChangeText={setPayday} />
+          <Button tone="primary" label={t('save')} busy={busy} onPress={() => {
+            if (!/^\d{1,2}$/.test(payday) || Number(payday) < 1 || Number(payday) > 31) { setModalError(t('badPayday')); return; }
+            void run(async () => { await data.setPayday(Number(payday)); setModal(undefined); setNotice(t('saved')); }, true);
+          }} />
+        </> : modal === 'history' ? <>
+          {!history.length ? <StateCard empty={t('noHistory')} /> : null}
+          {history.slice(0, historyLimit).map(row => <Panel key={row.id}>
+            <ThemedText type="smallBold">{date(row.updatedAt, { dateStyle: 'medium', timeStyle: 'short' })}</ThemedText>
+            <ThemedText type="small" themeColor="textSecondary">{row.lat.toFixed(5)}, {row.lon.toFixed(5)} · ±{row.accuracy.toFixed(1)} m</ThemedText>
+          </Panel>)}
+          {history.length > historyLimit ? <Button label={t('more')} onPress={() => setHistoryLimit(value => value + 15)} /> : null}
+        </> : modal === 'export' ? <>
+          <ThemedText type="small">{t('exportConfirm')}</ThemedText>
+          <Button tone="primary" label={t('exportLocal')} busy={busy} onPress={() => exportData('local')} />
+          {user && data.sync ? <Button label={t('exportCloud')} disabled={busy} onPress={() => exportData('cloud')} /> :
+            <ThemedText type="small" themeColor="textSecondary">{t('cloudDisabled')}</ThemedText>}
+        </> : <>
+          <ThemedText type="small">{t('deletionConfirm')}</ThemedText>
+          {data.sync && !deletionPending ? <Button tone="destructive" label={t('confirm')} busy={busy} onPress={deleteAccount} /> :
+            <ThemedText type="small" themeColor="textSecondary">{t(deletionPending ? 'pendingReview' : 'cloudDisabled')}</ThemedText>}
+        </>}
+      </Sheet> : null}
+    </Screen>
+  );
+}
+
+const styles = StyleSheet.create({
+  avatar: { width: 54, height: 54, borderRadius: 18 },
+  initial: { alignItems: 'center', justifyContent: 'center' },
+});

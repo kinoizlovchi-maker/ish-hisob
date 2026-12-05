@@ -1,0 +1,85 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function account(accountId) {
+      return get(/databases/$(database)/documents/accounts/$(accountId));
+    }
+
+    function membership(accountId) {
+      return get(/databases/$(database)/documents/accounts/$(accountId)/memberships/$(request.auth.uid));
+    }
+
+    function personalOwner(accountId) {
+      return signedIn()
+        && accountId == ('personal_' + request.auth.uid)
+        && account(accountId).data.kind == 'personal'
+        && account(accountId).data.ownerUid == request.auth.uid;
+    }
+
+    function organizationRole(accountId, roles) {
+      return signedIn()
+        && account(accountId).data.kind == 'organization'
+        && membership(accountId).data.status == 'active'
+        && membership(accountId).data.uid == request.auth.uid
+        && membership(accountId).data.accountId == accountId
+        && membership(accountId).data.role in roles
+        && (membership(accountId).data.role != 'owner' || account(accountId).data.ownerUid == request.auth.uid);
+    }
+
+    function canReadAccount(accountId) {
+      return personalOwner(accountId)
+        || organizationRole(accountId, ['owner', 'manager', 'payroll', 'employee']);
+    }
+
+    function canReadPayroll(accountId) {
+      return organizationRole(accountId, ['owner', 'payroll']);
+    }
+
+    match /users/{uid} {
+      allow get: if signedIn() && request.auth.uid == uid;
+    }
+
+    match /accounts/{accountId} {
+      allow get: if canReadAccount(accountId);
+
+      match /memberships/{memberUid} {
+        allow get: if organizationRole(accountId, ['owner', 'manager'])
+          || (canReadAccount(accountId) && request.auth.uid == memberUid);
+        allow list: if organizationRole(accountId, ['owner', 'manager']);
+      }
+
+      match /workplaces/{id} {
+        allow get, list: if canReadAccount(accountId);
+      }
+
+      match /settings/{id} {
+        allow get: if id == 'settings' && canReadAccount(accountId);
+      }
+
+      match /shifts/{id} {
+        allow get, list: if canReadAccount(accountId)
+          && (resource.data.subjectUid == request.auth.uid
+            || organizationRole(accountId, ['owner', 'manager', 'payroll']));
+      }
+
+      match /advances/{id} {
+        allow get, list: if canReadAccount(accountId)
+          && (canReadPayroll(accountId)
+            || (resource.data.subjectUid == request.auth.uid && resource.data.deletedAt == null));
+      }
+
+      match /auditLogs/{id} {
+        allow get, list: if personalOwner(accountId) || canReadPayroll(accountId);
+      }
+    }
+
+    // All mutations, receipts, active-shift locks and deletion requests are server-owned.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

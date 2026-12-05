@@ -1,0 +1,204 @@
+import { canChangeAdvance, createAdvance, parseAdvanceAmount, withWorkDate } from '@/core/advances';
+import { comparable } from '@/data/sync/model';
+import { workDate, isCalendarDate } from '@/core/datetime';
+import { containsDate, payrollPeriod } from '@/core/payroll';
+import { finishShift, startShift } from '@/core/shifts';
+import {
+  defaultSettings, mayBeActive, migrateAdvances, migrateSettings, migrateShifts, validAdvanceRecord, validShiftRecord,
+} from '../migrations/workRecords';
+import type { KeyValue } from '../storage/keyValue';
+import { serialQueue } from '../storage/keyValue';
+import { recordStorage } from '../storage/records';
+import { issue, metadata, validId, validPayday, validSettings } from '../validation';
+import type {
+  AdvanceRecord, AdvanceRepository, Records, SettingsRecord, SettingsRepository, SettingsState, ShiftRecord, ShiftRepository,
+} from './contracts';
+
+const SHIFT_KEY = 'ishhisob:data:shifts';
+const ADVANCE_KEY = 'ishhisob:data:advances';
+const SETTINGS_KEY = 'ishhisob:data:settings';
+
+function resolveActiveConflicts(data: Records<ShiftRecord>): Records<ShiftRecord> {
+  const active = data.records.filter((shift) => shift.endedAt === null);
+  if (active.length < 2) return data;
+  return {
+    records: data.records.filter((shift) => shift.endedAt !== null),
+    recovery: [...data.recovery, ...active.map((shift) =>
+      issue(SHIFT_KEY, shift, 'Bir nechta faol smena topildi.', true))],
+  };
+}
+
+export function createLocalRepositories(storage: KeyValue, clock = () => new Date()) {
+  const shifts = recordStorage({ storage, key: SHIFT_KEY, loadLegacy: () => migrateShifts(storage), validate: validShiftRecord, canBeActive: mayBeActive });
+  const advances = recordStorage({ storage, key: ADVANCE_KEY, loadLegacy: () => migrateAdvances(storage), validate: validAdvanceRecord });
+  const settings = recordStorage({ storage, key: SETTINGS_KEY, loadLegacy: () => migrateSettings(storage), validate: validSettings });
+  const runPayrollWrite = serialQueue();
+  const settingsView = (data: Records<SettingsRecord>): SettingsState => ({
+    current: data.records[0] ?? defaultSettings,
+    needsReview: data.recovery.length > 0 && !data.records.some((record) => record.updatedAt !== null),
+    recovery: data.recovery,
+  });
+  function advanceDate(advance: AdvanceRecord) {
+    return 'cloudDate' in advance && advance.cloudDate === true ? advance : withWorkDate(advance);
+  }
+
+  const advanceView = (data: Records<AdvanceRecord>): Records<AdvanceRecord> => ({
+    ...data,
+    records: data.records.map((advance) => ({ ...advance, date: advanceDate(advance).date })),
+  });
+
+  const shiftRepository: ShiftRepository = {
+    load: async () => resolveActiveConflicts(await shifts.load()),
+    save: (change) => shifts.update((original) => {
+      const data = resolveActiveConflicts(original);
+      const now = clock();
+      const timestamp = now.toISOString();
+      const existing = data.records.find((shift) => shift.id === change.id);
+      if (!validId(change.id)) throw new Error('Smena identifikatori noto‘g‘ri.');
+      if (!Number.isFinite(change.at.getTime())) throw new Error('Smena vaqti noto‘g‘ri.');
+      if (change.mode === 'start') {
+        if (existing?.startedAt === change.at.toISOString()) return data;
+        if (existing) throw new Error('Smena identifikatori band.');
+        if (data.recovery.some((entry) => entry.mayBeActive)) {
+          throw new Error('Noaniq eski faol smena bor. Avval tiklash tafsilotlarini tekshiring.');
+        }
+        const entry = startShift(data.records, change.at, now);
+        const record = { ...entry, ...metadata(change.id, timestamp, timestamp), workplaceSnapshot: change.workplaceSnapshot };
+        return { ...data, records: [...data.records, record] };
+      }
+      if (existing?.endedAt === change.at.toISOString()) return data;
+      const entry = finishShift(data.records, change.id, change.at, now);
+      return {
+        ...data,
+        records: data.records.map((shift) => shift.id === entry.id
+          ? { ...shift, endedAt: entry.endedAt, updatedAt: timestamp } : shift),
+      };
+    }),
+  };
+
+  const settingsRepository: SettingsRepository = {
+    load: async () => settingsView(await settings.load()),
+    setPayday: (payday) => runPayrollWrite(async () => {
+      if (!validPayday(payday)) throw new Error('To‘lov kuni 1 dan 31 gacha bo‘lishi kerak.');
+      const data = await settings.update((previous) => {
+        const current = previous.records[0] ?? defaultSettings;
+        if (current.payday === payday && previous.records.length && !settingsView(previous).needsReview) return previous;
+        const timestamp = clock().toISOString();
+        return { ...previous, records: [{ ...current, payday, createdAt: current.createdAt ?? timestamp, updatedAt: timestamp }] };
+      });
+      return settingsView(data);
+    }),
+  };
+
+  const advanceRepository: AdvanceRepository = {
+    load: async () => advanceView(await advances.load()),
+    save: (change) => runPayrollWrite(async () => {
+      if (!validId(change.id)) throw new Error('Avans identifikatori noto‘g‘ri.');
+      const { current, needsReview } = settingsView(await settings.load());
+      const data = await advances.update((previous) => {
+        const now = clock();
+        const timestamp = now.toISOString();
+        const existing = previous.records.find((entry) => entry.id === change.id);
+        const requestedDate = change.mode === 'remove' ? undefined : change.date;
+        const today = workDate(now);
+        if (requestedDate !== undefined && (needsReview || !isCalendarDate(requestedDate) || requestedDate > today ||
+            !containsDate(payrollPeriod(today, current.payday), requestedDate))) {
+          throw new Error('Avans sanasi joriy hisob davrida va bugundan kech bo‘lmasligi kerak.');
+        }
+        if (change.mode === 'add') {
+          const amount = parseAdvanceAmount(change.amount);
+          if (existing?.amount === amount && existing.note === change.note &&
+              (requestedDate === undefined || advanceDate(existing).date === requestedDate)) return previous;
+          if (existing) throw new Error('Avans identifikatori band.');
+          const entry = createAdvance(change.amount, change.note, now);
+          const record = { ...entry, ...metadata(change.id, timestamp, timestamp), createdAt: timestamp,
+            ...(requestedDate ? { date: requestedDate, cloudDate: true } : {}) };
+          return { ...previous, records: [record, ...previous.records] };
+        }
+        if (!existing) {
+          if (change.mode === 'remove') return previous;
+          throw new Error('Avans topilmadi.');
+        }
+        if (needsReview) throw new Error('Hisob kuni tiklashni talab qiladi.');
+        if (!canChangeAdvance(advanceDate(existing), now, current.payday)) {
+          throw new Error('Avans joriy hisob davriga kirmaydi.');
+        }
+        if (change.mode === 'remove') {
+          return { ...previous, records: previous.records.filter((entry) => entry.id !== change.id) };
+        }
+        const amount = parseAdvanceAmount(change.amount);
+        if (existing.amount === amount && existing.note === change.note &&
+            (requestedDate === undefined || advanceDate(existing).date === requestedDate)) return previous;
+        return {
+          ...previous,
+          records: previous.records.map((entry) => entry.id === change.id
+            ? { ...entry, amount, note: change.note, updatedAt: timestamp,
+              ...(requestedDate ? { date: requestedDate, cloudDate: true } : {}) } : entry),
+        };
+      });
+      return advanceView(data);
+    }),
+  };
+
+  async function applyShift(record: ShiftRecord, expected: string | null, archive = false) {
+    let applied = false;
+    await shifts.update(data => {
+      const previous = data.records.find(entry => entry.id === record.id);
+      if (comparable('shifts', previous ?? null) !== expected ||
+          (record.endedAt === null && (data.recovery.some(entry => entry.mayBeActive) ||
+            data.records.some(entry => entry.id !== record.id && entry.endedAt === null)))) return data;
+      applied = true;
+      return { records: [...data.records.filter(entry => entry.id !== record.id), record],
+        recovery: archive && previous ? [...data.recovery, issue(SHIFT_KEY, previous, 'Sinxronizatsiya ziddiyati: mahalliy nusxa.', false)] : data.recovery };
+    });
+    return applied;
+  }
+
+  async function applyAdvance(record: AdvanceRecord, deleted: boolean, expected: string | null, archive = false) {
+    let applied = false;
+    await advances.update(data => {
+      const previous = data.records.find(entry => entry.id === record.id);
+      if (comparable('advances', previous ? advanceDate(previous) : null) !== expected) return data;
+      applied = true;
+      const records = data.records.filter(entry => entry.id !== record.id);
+      return { records: deleted ? records : [...records, { ...record, cloudDate: true }],
+        recovery: archive && previous ? [...data.recovery, issue(ADVANCE_KEY, previous, 'Sinxronizatsiya ziddiyati: mahalliy nusxa.')] : data.recovery };
+    });
+    return applied;
+  }
+
+  async function applySettings(record: SettingsRecord, expected: string | null, archive = false) {
+    let applied = false;
+    await settings.update(data => {
+      const previous = settingsView(data).current;
+      const fingerprint = previous.updatedAt === null && previous.payday === 5 ? null : comparable('settings', { payday: previous.payday });
+      if (fingerprint !== expected || (settingsView(data).needsReview && !archive)) return data;
+      applied = true;
+      return { records: [record], recovery: archive ? [...data.recovery, issue(SETTINGS_KEY, previous, 'Sinxronizatsiya ziddiyati: mahalliy nusxa.')] : data.recovery };
+    });
+    return applied;
+  }
+
+  async function importShift(record: ShiftRecord) {
+    await shifts.update(data => {
+      const existing = data.records.find(entry => entry.id === record.id);
+      if (existing && comparable('shifts', existing) !== comparable('shifts', record)) throw new Error('Import identifikatori band.');
+      if (existing) return data;
+      if (!record.endedAt) throw new Error('Faol smenani import qilib bo‘lmaydi.');
+      return { ...data, records: [...data.records, record] };
+    });
+  }
+
+  async function importAdvance(record: AdvanceRecord) {
+    await advances.update(data => {
+      const existing = data.records.find(entry => entry.id === record.id);
+      if (existing && comparable('advances', advanceDate(existing)) !== comparable('advances', record)) throw new Error('Import identifikatori band.');
+      const imported = { ...record, cloudDate: true };
+      return existing ? data : { ...data, records: [...data.records, imported] };
+    });
+  }
+
+  return { shifts: shiftRepository, advances: advanceRepository, settings: settingsRepository,
+    applyShift, applyAdvance, applySettings, importShift, importAdvance };
+
+}

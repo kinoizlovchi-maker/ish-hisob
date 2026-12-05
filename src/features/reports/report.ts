@@ -1,0 +1,68 @@
+import { zipSync, strToU8 } from 'fflate';
+import { workDate } from '@/core/datetime';
+import { containsDate, shiftEarnings, summarizePayroll, type DateRange } from '@/core/payroll';
+import type { Shift } from '@/types/shift';
+import type { Advance } from '@/types/advance';
+
+export interface ReportLabels {
+  title: string; date: string; start: string; end: string; rate: string; earned: string;
+  advances: string; balance: string; worked: string; shifts: string; amount: string; note: string;
+}
+
+type Cell = string | number | bigint;
+export type Table = readonly (readonly Cell[])[];
+
+export function payrollTable(
+  shifts: readonly Shift[], advances: readonly Advance[], period: DateRange, label: ReportLabels, locale: string,
+): Table {
+  const result = summarizePayroll(shifts, advances, period);
+  const time = new Intl.DateTimeFormat(locale, { dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Tashkent' });
+  const output: Cell[][] = [
+    [label.title], [period.start + ' — ' + period.end],
+    [label.worked, (result.workedMs / 3600000).toFixed(2)],
+    [label.earned, result.earnings], [label.advances, result.advancesTotal], [label.balance, result.remaining], [],
+    [label.shifts], [label.date, label.start, label.end, label.worked, label.rate, label.earned],
+  ];
+  for (const shift of shifts) {
+    const start = Date.parse(shift.startedAt);
+    if (!shift.endedAt || !containsDate(period, workDate(start))) continue;
+    const end = Date.parse(shift.endedAt);
+    output.push([workDate(start), time.format(start), time.format(end), ((end - start) / 3600000).toFixed(2),
+      shift.hourlyRate, shiftEarnings(shift)]);
+  }
+  output.push([], [label.advances], [label.date, label.amount, label.note]);
+  for (const advance of advances) {
+    if (containsDate(period, advance.date)) output.push([advance.date, advance.amount, advance.note]);
+  }
+  return output;
+}
+
+function xml(value: Cell) {
+  return String(value).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '')
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
+}
+
+export function reportHtml(table: Table) {
+  return '<!doctype html><html><head><meta charset="UTF-8"><style>body{font-family:Arial,"Noto Sans",sans-serif;margin:24px}table{border-collapse:collapse;width:100%}td{padding:8px;border-bottom:1px solid #ddd}tr:first-child{font-size:22px;font-weight:bold;color:#075e45}</style></head><body><table>' +
+    table.map(row => '<tr>' + row.map(cell => '<td>' + xml(cell) + '</td>').join('') + '</tr>').join('') +
+    '</table></body></html>';
+}
+
+export function reportXlsx(table: Table) {
+  const declaration = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+  const office = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const relations = 'http://schemas.openxmlformats.org/package/2006/relationships';
+  const sheet = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+  const rows = table.map((row, index) => '<row r="' + (index + 1) + '">' + row.map((cell, column) => {
+    const ref = String.fromCharCode(65 + column) + (index + 1);
+    if (typeof cell !== 'string' && String(cell).replace('-', '').length <= 15) return '<c r="' + ref + '"><v>' + xml(cell) + '</v></c>';
+    return '<c r="' + ref + '" t="inlineStr"><is><t xml:space="preserve">' + xml(cell) + '</t></is></c>';
+  }).join('') + '</row>').join('');
+  return zipSync({
+    '[Content_Types].xml': strToU8(declaration + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>'),
+    '_rels/.rels': strToU8(declaration + '<Relationships xmlns="' + relations + '"><Relationship Id="rId1" Type="' + office + '/officeDocument" Target="xl/workbook.xml"/></Relationships>'),
+    'xl/workbook.xml': strToU8(declaration + '<workbook xmlns="' + sheet + '" xmlns:r="' + office + '"><sheets><sheet name="IshHisob" sheetId="1" r:id="rId1"/></sheets></workbook>'),
+    'xl/_rels/workbook.xml.rels': strToU8(declaration + '<Relationships xmlns="' + relations + '"><Relationship Id="rId1" Type="' + office + '/worksheet" Target="worksheets/sheet1.xml"/></Relationships>'),
+    'xl/worksheets/sheet1.xml': strToU8(declaration + '<worksheet xmlns="' + sheet + '"><sheetData>' + rows + '</sheetData></worksheet>'),
+  });
+}

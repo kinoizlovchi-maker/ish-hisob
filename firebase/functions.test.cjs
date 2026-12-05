@@ -1,0 +1,125 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { createRequire } = require('node:module');
+const adminRequire = createRequire(require('node:path').resolve('functions/package.json'));
+
+const base = 'http://127.0.0.1:5001/demo-ishhisob/us-central1/';
+const authUrl = 'http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signUp?key=demo';
+
+async function user() {
+  const credentials = { email: 'test-' + require('node:crypto').randomUUID() + '@example.test', password: 'emulator-only-password' };
+  const response = await fetch(authUrl, { method: 'POST', headers: {'content-type':'application/json'},
+    body: JSON.stringify({...credentials,returnSecureToken:true}) });
+  const value = await response.json();
+  assert.ok(value.idToken);
+  return { ...value, credentials };
+}
+
+async function reauthenticate(actor) {
+  const response = await fetch(authUrl.replace('accounts:signUp', 'accounts:signInWithPassword'), {
+    method: 'POST', headers: {'content-type':'application/json'}, body: JSON.stringify({...actor.credentials,returnSecureToken:true}),
+  });
+  const result = await response.json();
+  assert.ok(result.idToken);
+  return result;
+}
+
+async function call(name, actor, data) {
+  const headers = {'content-type':'application/json'};
+  if (actor) headers.authorization = 'Bearer ' + actor.idToken;
+  const response = await fetch(base + name, { method: 'POST', headers, body: JSON.stringify({data}) });
+  const result = await response.json();
+  return { status: response.status, ...result };
+}
+
+test('callables enforce UID, idempotency, revisions, computed earnings, locks and receipts', {timeout: 30000}, async () => {
+  assert.match(process.env.FIRESTORE_EMULATOR_HOST ?? '', /^(127[.]0[.]0[.]1|localhost):[0-9]+$/);
+  assert.equal((await call('provisionPersonal', null, {})).status, 401);
+  const alice = await user();
+  const bob = await user();
+  const provision = await call('provisionPersonal', alice, {uid: bob.localId, role:'owner'});
+  const accountId = 'personal_' + alice.localId;
+  assert.equal(provision.result.accountId, accountId);
+  assert.equal((await call('provisionPersonal', alice, {})).result.accountId, accountId);
+  assert.equal((await call('fetchWork', bob, {accountId,collection:'shifts',after:null})).status, 403);
+  assert.equal((await call('setOrganizationMembership', alice, {accountId,memberUid:bob.localId,expectedRevision:0,role:'owner',status:'active'})).status, 400);
+  const workplace = {accountId,operationId:'office-op',entity:'workplaces',id:'office',action:'put',expectedRevision:0,
+    payload:{lat:41,lon:69,accuracy:4,previousWorkplaceId:null}};
+  assert.equal((await call('mutateWork', alice, workplace)).result.kind, 'applied');
+  assert.equal((await call('mutateWork', alice, workplace)).result.revision, 1);
+  assert.equal((await call('mutateWork', alice, {...workplace,payload:{...workplace.payload,accuracy:5}})).status, 409);
+  const date = new Date();
+  const start = new Date(date.getTime() - 61_000);
+  const end = new Date(start.getTime() + 60_000);
+  const shift = {accountId,operationId:'open-shift',entity:'shifts',id:'shift-a',action:'put',expectedRevision:0,
+    payload:{startedAt:start.toISOString(),endedAt:null,hourlyRate:25000,
+      workplaceSnapshot:{workplaceId:'office',sampledAt:date.toISOString(),checkedAt:date.toISOString(),accuracy:4,distance:0,mocked:null}}};
+  assert.equal((await call('mutateWork', alice, shift)).result.kind, 'applied');
+  assert.equal((await call('mutateWork', alice, {...shift,id:'shift-b',operationId:'another-shift'})).result.kind, 'conflict');
+  const finish = {...shift,operationId:'close-shift',expectedRevision:1,
+    payload:{...shift.payload,endedAt:end.toISOString(),earnings:999999}};
+  assert.equal((await call('mutateWork', alice, finish)).result.kind, 'applied');
+  const snapshot = await call('fetchWork', alice, {accountId,collection:'shifts',after:null});
+  assert.equal(snapshot.result.rows[0].subjectUid, alice.localId);
+  assert.equal(snapshot.result.rows[0].earnings, 417);
+  assert.equal((await call('mutateWork', alice, {...finish,operationId:'stale',expectedRevision:1})).result.reason, 'revision');
+  const { businessDay } = adminRequire('./lib/policy.js');
+  const selectedDate = businessDay(date);
+  const advance = {accountId,operationId:'create-advance',entity:'advances',id:'advance',action:'put',expectedRevision:0,
+    payload:{occurredAt:date.toISOString(),date:selectedDate,amount:200,note:''}};
+  assert.equal((await call('mutateWork', alice, advance)).result.kind, 'applied');
+  assert.equal((await call('mutateWork', alice, {...advance,operationId:'delete-advance',action:'remove',expectedRevision:1})).result.kind, 'applied');
+  const exported = await call('exportPersonalPage', alice, {accountId:'personal_' + bob.localId,collection:'advances',after:null});
+  assert.ok(exported.result.rows[0].deletedAt);
+  assert.equal(exported.result.rows[0].date, selectedDate);
+  assert.equal(exported.result.account.id, accountId);
+  assert.equal((await call('requestAccountDeletion', alice, {confirmation:'yes'})).status, 400);
+  const prepared = await call('prepareAccountDeletion', alice, {});
+  const deletion = { confirmation:'DELETE MY ACCOUNT', challengeId:prepared.result.challengeId };
+  assert.equal((await call('requestAccountDeletion', alice, deletion)).status, 400);
+  await new Promise(resolve => setTimeout(resolve, 1100));
+  const fresh = await reauthenticate(alice);
+  assert.equal((await call('requestAccountDeletion', fresh, deletion)).result.status, 'pending-review');
+  const imported = {...advance, operationId:'guest-import', id:'guest-id',
+    payload:{...advance.payload, imported:true, date:'2026-01-22'}};
+  assert.equal((await call('mutateWork', alice, imported)).result.kind, 'applied');
+  const checked = await call('exportPersonalPage', alice, {collection:'advances',after:null});
+  assert.equal(checked.result.rows.find(row => row.id === 'guest-id').date, '2026-01-22');
+});
+
+test('organization membership and payroll approval are independently authorized', {timeout: 30000}, async () => {
+  assert.match(process.env.FIRESTORE_EMULATOR_HOST ?? '', /^(127[.]0[.]0[.]1|localhost):[0-9]+$/);
+  const { initializeApp, deleteApp } = adminRequire('firebase-admin/app');
+  const { getFirestore } = adminRequire('firebase-admin/firestore');
+  const admin = initializeApp({projectId:'demo-ishhisob'}, 'rules-fixtures');
+  try {
+    const owner = await user();
+    const employee = await user();
+    const payroll = await user();
+    for (const identity of [owner, employee, payroll]) await call('provisionPersonal', identity, {});
+    const accountId = 'org_review';
+    const root = getFirestore(admin).collection('accounts').doc(accountId);
+    await root.set({kind:'organization',ownerUid:owner.localId});
+    await root.collection('memberships').doc(owner.localId).set({uid:owner.localId,accountId,role:'owner',status:'active',revision:1});
+    for (const [identity, role] of [[employee,'employee'],[payroll,'payroll']]) {
+      const input = {accountId,memberUid:identity.localId,role,status:'active',expectedRevision:0};
+      assert.equal((await call('setOrganizationMembership', employee, input)).status, 403);
+      assert.equal((await call('setOrganizationMembership', owner, input)).result.revision, 1);
+    }
+    const choices = await call('listMyAccounts', employee, {after:null});
+    assert.equal(choices.result.organizations[0].id, accountId);
+    const write = {accountId,operationId:'employee-advance',entity:'advances',action:'put',id:'advance-one',
+      expectedRevision:0,payload:{occurredAt:new Date().toISOString(),amount:500,note:''}};
+    assert.equal((await call('mutateWork', employee, write)).result.kind, 'applied');
+    const approval = {...write,operationId:'approval',action:'approve',expectedRevision:1,payload:{}};
+    assert.equal((await call('mutateWork', employee, approval)).status, 403);
+    assert.equal((await call('mutateWork', payroll, approval)).result.kind, 'applied');
+    assert.equal((await call('mutateWork', employee, {...write,operationId:'attempt-edit',expectedRevision:2})).result.reason, 'approved');
+    assert.equal((await call('setOrganizationMembership', owner, {
+      accountId,memberUid:employee.localId,status:'revoked',role:'employee',expectedRevision:1,
+    })).result.revision, 2);
+    assert.equal((await call('fetchWork', employee, {accountId,collection:'advances',after:null})).status, 403);
+  } finally {
+    await deleteApp(admin);
+  }
+});

@@ -1,0 +1,201 @@
+import { ChevronLeft, ChevronRight, SlidersHorizontal } from 'lucide-react-native';
+import { useMemo, useState } from 'react';
+import { FlatList, Pressable, StyleSheet, View } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+
+import { ShiftDetail } from '@/components/shift-detail';
+import { ThemedText } from '@/components/themed-text';
+import { Badge, Button, Field, IconButton, PageHeading, Panel, SectionTitle, Sheet, StateCard, layout } from '@/components/ui/primitives';
+import { addCalendarDays, isCalendarDate, workDate } from '@/core/datetime';
+import { containsDate, payrollPeriod, shiftEarnings, summarizePayroll, type DateRange } from '@/core/payroll';
+import { useScopedWorkData } from '@/data/state/context';
+import { useTheme } from '@/hooks/use-theme';
+import { useWorkDate } from '@/hooks/use-work-date';
+import { useWorkRecords } from '@/hooks/use-work-records';
+import { useI18n } from '@/localization/preferences';
+import type { Shift } from '@/types/shift';
+
+export default function EarningsScreen() {
+  const theme = useTheme();
+  const { t, date, money, duration } = useI18n();
+  const data = useScopedWorkData();
+  const today = useWorkDate();
+  const shifts = useWorkRecords(data.shifts);
+  const advances = useWorkRecords(data.advances);
+  const settings = useWorkRecords(data.settings);
+  const [anchor, setAnchor] = useState<string>();
+  const [weekly, setWeekly] = useState(false);
+  const [filter, setFilter] = useState<DateRange>();
+  const [draft, setDraft] = useState<DateRange>();
+  const [filterError, setFilterError] = useState(false);
+  const [active, setActive] = useState<Shift>();
+  const payday = settings.data?.current.payday ?? 5;
+  const current = payrollPeriod(today, payday);
+  const period = useMemo(() => payrollPeriod(anchor ?? today, payday), [anchor, today, payday]);
+  const range = filter && containsDate(period, filter.start) && containsDate(period, filter.end) ? filter : period;
+  const summary = useMemo(() => summarizePayroll(shifts.data?.records ?? [], advances.data?.records ?? [], range),
+    [shifts.data, advances.data, range]);
+  const history = useMemo(() => (shifts.data?.records ?? [])
+    .filter(record => record.endedAt !== null && containsDate(range, workDate(new Date(record.startedAt))))
+    .sort((a, b) => b.startedAt.localeCompare(a.startedAt)), [shifts.data, range]);
+  const ready = !!shifts.data && !!advances.data && !!settings.data;
+  const failed = !!(shifts.error || advances.error || settings.error);
+  const issueCount = (shifts.data?.recovery.length ?? 0) + (advances.data?.recovery.length ?? 0);
+
+  function move(direction: -1 | 1) {
+    setAnchor(direction === -1 ? addCalendarDays(period.start, -1) : addCalendarDays(period.end, 1));
+    setFilter(undefined);
+  }
+
+  function saveFilter() {
+    if (!draft) return;
+    if (!isCalendarDate(draft.start) || !isCalendarDate(draft.end) || draft.start > draft.end ||
+        !containsDate(period, draft.start) || !containsDate(period, draft.end)) {
+      setFilterError(true);
+      return;
+    }
+    setFilter(draft);
+    setDraft(undefined);
+  }
+
+  return (
+    <SafeAreaView edges={['top', 'left', 'right']} style={[layout.canvas, { backgroundColor: theme.background }]}>
+      <FlatList
+        data={ready ? history : []}
+        keyExtractor={item => item.id}
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={layout.content}
+        initialNumToRender={8}
+        renderItem={({ item }) => (
+          <Pressable accessibilityRole="button" accessibilityLabel={t('shiftDetails') + ', ' + date(item.startedAt)} onPress={() => setActive(item)}>
+            <Panel style={layout.between}>
+              <View style={layout.grow}>
+                <ThemedText type="smallBold">{date(item.startedAt)}</ThemedText>
+                <ThemedText type="small" themeColor="textSecondary">
+                  {date(item.startedAt, { timeStyle: 'short' })} → {date(item.endedAt ?? item.startedAt,
+                    workDate(new Date(item.startedAt)) === workDate(new Date(item.endedAt ?? item.startedAt))
+                      ? { timeStyle: 'short' } : { dateStyle: 'short', timeStyle: 'short' })}
+                </ThemedText>
+              </View>
+              <ThemedText type="smallBold" themeColor="actionText">{money(shiftEarnings(item))}</ThemedText>
+            </Panel>
+          </Pressable>
+        )}
+        ListHeaderComponent={<View style={layout.section}>
+          <PageHeading title={t('earnings')} caption={t('period')}
+            action={<IconButton label={t('filter')} onPress={() => { setFilterError(false); setDraft(range); }}><SlidersHorizontal size={18} color={theme.accent} /></IconButton>} />
+          <Panel>
+            <View style={layout.between}>
+              <IconButton label={t('previousPeriod')} onPress={() => move(-1)}><ChevronLeft size={18} color={theme.text} /></IconButton>
+              <ThemedText type="smallBold" style={[layout.grow, styles.center]}>{date(period.start, { dateStyle: 'short' })} – {date(period.end, { dateStyle: 'short' })}</ThemedText>
+              <IconButton label={t('nextPeriod')} onPress={() => move(1)} disabled={period.end >= current.end}><ChevronRight size={18} color={theme.text} /></IconButton>
+            </View>
+            {filter ? <Badge active label={date(range.start, { dateStyle: 'short' }) + ' – ' + date(range.end, { dateStyle: 'short' })} /> : null}
+          </Panel>
+          <StateCard loading={!ready && !failed} error={failed ? t('workError') : ''} retry={data.refresh} />
+          {settings.data?.needsReview || issueCount ? <Badge label={t('recovery')} /> : null}
+          {ready ? <>
+            <Panel style={{ backgroundColor: theme.hero, borderColor: theme.hero }}>
+              <ThemedText type="smallBold" themeColor="heroMuted">{t('balance')}</ThemedText>
+              <ThemedText themeColor="heroText" style={styles.balance}>{money(summary.remaining)}</ThemedText>
+            </Panel>
+            <Panel>
+              <Stat label={t('earned')} value={money(summary.earnings)} />
+              <Stat label={t('advanceTotal')} value={money(summary.advancesTotal)} />
+              <Stat label={t('worked')} value={duration(summary.workedMs)} />
+              <Stat label={t('days')} value={String(summary.days)} />
+            </Panel>
+            <Panel>
+              <SectionTitle>{t('chart')}</SectionTitle>
+              <View style={layout.wrap}>
+                <Button label={t('daily')} selected={!weekly} onPress={() => setWeekly(false)} />
+                <Button label={t('weekly')} selected={weekly} onPress={() => setWeekly(true)} />
+              </View>
+              <IncomeChart range={range} amounts={summary.earningsByDate} weekly={weekly} />
+            </Panel>
+            <SectionTitle>{t('ledger')}</SectionTitle>
+          </> : null}
+        </View>}
+        ListEmptyComponent={ready ? <StateCard empty={t('emptyShifts')} /> : undefined}
+      />
+      {draft ? <Sheet title={t('filter')} onClose={() => setDraft(undefined)}>
+        <Field label={t('from')} value={draft.start} onChangeText={value => setDraft({ ...draft, start: value })} placeholder="YYYY-MM-DD" autoCorrect={false} />
+        <Field label={t('to')} value={draft.end} onChangeText={value => setDraft({ ...draft, end: value })} placeholder="YYYY-MM-DD" autoCorrect={false} />
+        <StateCard error={filterError ? t('badDates') : ''} />
+        <Button tone="primary" label={t('confirm')} onPress={saveFilter} />
+        <Button label={t('reset')} onPress={() => { setDraft(undefined); setFilter(undefined); }} />
+      </Sheet> : null}
+      {active ? <Sheet title={t('shiftDetails')} onClose={() => setActive(undefined)}><ShiftDetail shift={active} /></Sheet> : null}
+    </SafeAreaView>
+  );
+}
+
+function Stat({ label, value }: { label: string; value: string }) {
+  return <View style={layout.between}><ThemedText type="small" themeColor="textSecondary" style={layout.grow}>{label}</ThemedText>
+    <ThemedText type="smallBold" style={{ flexShrink: 1, textAlign: 'right' }}>{value}</ThemedText></View>;
+}
+
+function IncomeChart({ range, amounts, weekly }: { range: DateRange; amounts: Map<string, bigint>; weekly: boolean }) {
+  const theme = useTheme();
+  const { date, money, t } = useI18n();
+  const [selected, setSelected] = useState<string>();
+  const buckets = useMemo(() => {
+    const result: { start: string; end: string; value: bigint }[] = [];
+    for (let start = range.start; start <= range.end;) {
+      const mondayIndex = (new Date(start + 'T12:00:00Z').getUTCDay() + 6) % 7;
+      const length = weekly ? 7 - mondayIndex : 1;
+      let total = 0n;
+      let end = start;
+      for (let index = 0; index < length; index++) {
+        const day = addCalendarDays(start, index);
+        if (day > range.end) break;
+        total += amounts.get(day) ?? 0n;
+        end = day;
+      }
+      result.push({ start, end, value: total });
+      start = addCalendarDays(start, length);
+    }
+    return result;
+  }, [range, amounts, weekly]);
+  const max = buckets.reduce((value, entry) => entry.value > value ? entry.value : value, 1n);
+  const index = buckets.findIndex(entry => entry.start === selected);
+  const selectedIndex = index >= 0 ? index : buckets.length - 1;
+  const highlighted = buckets[selectedIndex];
+  const label = (entry: NonNullable<typeof highlighted>) =>
+    date(entry.start, { day: 'numeric', month: 'short' }) + (entry.end === entry.start ? '' : ' – ' + date(entry.end, { day: 'numeric', month: 'short' }));
+  return (
+    <View style={layout.section}>
+      {highlighted ? <View style={layout.between}>
+        <IconButton label={t('previousBar')} disabled={selectedIndex <= 0} onPress={() => setSelected(buckets[selectedIndex - 1]?.start)}>
+          <ChevronLeft size={17} color={theme.text} />
+        </IconButton>
+        <ThemedText type="smallBold" style={[layout.grow, styles.center]}>{label(highlighted)} · {money(highlighted.value)}</ThemedText>
+        <IconButton label={t('nextBar')} disabled={selectedIndex >= buckets.length - 1} onPress={() => setSelected(buckets[selectedIndex + 1]?.start)}>
+          <ChevronRight size={17} color={theme.text} />
+        </IconButton>
+      </View> : null}
+      <View style={[styles.chart, { borderColor: theme.border }]}>
+        {buckets.map(entry => {
+          const level = Number(entry.value * 1000n / max) / 1000;
+          return <Pressable key={entry.start} accessibilityRole="button" accessibilityLabel={label(entry) + ', ' + money(entry.value)}
+            accessibilityState={{ selected: entry.start === highlighted?.start }} onPress={() => setSelected(entry.start)} style={styles.chartColumn}>
+            <View style={[styles.bar, { height: Math.max(3, Math.round(level * 92)),
+              backgroundColor: entry.start === highlighted?.start ? theme.accent : entry.value > 0n ? theme.chartBar : theme.border }]} />
+          </Pressable>;
+        })}
+      </View>
+      <View style={layout.between}>
+        <ThemedText type="small" themeColor="textSecondary">{date(range.start, { day: 'numeric', month: 'short' })}</ThemedText>
+        <ThemedText type="small" themeColor="textSecondary">{date(range.end, { day: 'numeric', month: 'short' })}</ThemedText>
+      </View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  center: { textAlign: 'center' },
+  balance: { fontSize: 34, lineHeight: 42, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  chart: { height: 105, flexDirection: 'row', gap: 2, alignItems: 'flex-end', borderBottomWidth: 1 },
+  chartColumn: { flex: 1, minWidth: 0, height: '100%', justifyContent: 'flex-end' },
+  bar: { width: '100%', borderTopLeftRadius: 4, borderTopRightRadius: 4 },
+});
