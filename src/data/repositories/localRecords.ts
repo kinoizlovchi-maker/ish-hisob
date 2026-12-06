@@ -1,4 +1,5 @@
-import { canChangeAdvance, createAdvance, parseAdvanceAmount, withWorkDate } from '@/core/advances';
+import { anchoredPeriod, isCurrency, validPayroll } from '../../../functions/src/payroll';
+import { createAdvance, parseAdvanceAmount, withWorkDate } from '@/core/advances';
 import { comparable } from '@/data/sync/model';
 import { workDate, isCalendarDate } from '@/core/datetime';
 import { containsDate, payrollPeriod } from '@/core/payroll';
@@ -62,8 +63,9 @@ export function createLocalRepositories(storage: KeyValue, clock = () => new Dat
         if (data.recovery.some((entry) => entry.mayBeActive)) {
           throw new Error('Noaniq eski faol smena bor. Avval tiklash tafsilotlarini tekshiring.');
         }
-        const entry = startShift(data.records, change.at, now);
-        const record = { ...entry, ...metadata(change.id, timestamp, timestamp), workplaceSnapshot: change.workplaceSnapshot };
+        if (change.payroll && !validPayroll(change.payroll)) throw new Error('Invalid payroll snapshot.');
+        const entry = startShift(data.records, change.at, now, undefined, !!change.payroll);
+        const record = { ...entry, ...metadata(change.id, timestamp, timestamp), workplaceSnapshot: change.workplaceSnapshot, ...(change.payroll ? { payroll: change.payroll } : {}) };
         return { ...data, records: [...data.records, record] };
       }
       if (existing?.endedAt === change.at.toISOString()) return data;
@@ -101,8 +103,13 @@ export function createLocalRepositories(storage: KeyValue, clock = () => new Dat
         const existing = previous.records.find((entry) => entry.id === change.id);
         const requestedDate = change.mode === 'remove' ? undefined : change.date;
         const today = workDate(now);
+        if (change.startDay !== undefined && !validPayday(change.startDay)) throw new Error('Invalid pay period.');
+        const [start, end] = change.startDay ? anchoredPeriod(today, change.startDay) : [undefined, undefined];
+        const period = start && end ? { start, end } : payrollPeriod(today, current.payday);
+        if (change.mode !== 'remove' && change.currency !== undefined && (!isCurrency(change.currency) ||
+            (existing && (existing.currency ?? 'UZS') !== change.currency))) throw new Error('Invalid currency.');
         if (requestedDate !== undefined && (needsReview || !isCalendarDate(requestedDate) || requestedDate > today ||
-            !containsDate(payrollPeriod(today, current.payday), requestedDate))) {
+            !containsDate(period, requestedDate))) {
           throw new Error('Avans sanasi joriy hisob davrida va bugundan kech bo‘lmasligi kerak.');
         }
         if (change.mode === 'add') {
@@ -112,7 +119,7 @@ export function createLocalRepositories(storage: KeyValue, clock = () => new Dat
           if (existing) throw new Error('Avans identifikatori band.');
           const entry = createAdvance(change.amount, change.note, now);
           const record = { ...entry, ...metadata(change.id, timestamp, timestamp), createdAt: timestamp,
-            ...(requestedDate ? { date: requestedDate, cloudDate: true } : {}) };
+            ...(requestedDate ? { date: requestedDate, cloudDate: true } : {}), ...(change.currency ? { currency: change.currency } : {}) };
           return { ...previous, records: [record, ...previous.records] };
         }
         if (!existing) {
@@ -120,7 +127,7 @@ export function createLocalRepositories(storage: KeyValue, clock = () => new Dat
           throw new Error('Avans topilmadi.');
         }
         if (needsReview) throw new Error('Hisob kuni tiklashni talab qiladi.');
-        if (!canChangeAdvance(advanceDate(existing), now, current.payday)) {
+        if (!containsDate(period, advanceDate(existing).date)) {
           throw new Error('Avans joriy hisob davriga kirmaydi.');
         }
         if (change.mode === 'remove') {

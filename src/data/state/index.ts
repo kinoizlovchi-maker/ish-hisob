@@ -39,7 +39,9 @@ export function createWorkData(repositories: WorkRepositories, coordinator: () =
     }, () => repositories.shifts.save(change))),
     saveAdvance: (change: AdvanceChange) => advances.mutate(() => capture({
       entity: 'advances', id: change.id, action: change.mode === 'remove' ? 'remove' : 'put',
-      payload: change.mode === 'remove' ? {} : { amount: Number(change.amount), note: change.note, ...(change.date ? { date: change.date } : {}) },
+      payload: { ...(change.startDay ? { startDay: change.startDay } : {}), ...(change.mode === 'remove' ? {} : {
+        amount: Number(change.amount), note: change.note, ...(change.currency ? { currency: change.currency } : {}), ...(change.date ? { date: change.date } : {}),
+      }) },
     }, () => repositories.advances.save(change))),
     saveWorkplace: (id: string, input: WorkplaceInput) => workplace.mutate(async () => {
       const previousWorkplaceId = (await repositories.workplace.load()).current?.id ?? null;

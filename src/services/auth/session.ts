@@ -4,12 +4,14 @@ export interface AuthUser {
   displayName: string | null;
   email: string | null;
   photoURL: string | null;
+  returning?: boolean;
 }
 
 export interface AuthPort {
   observe(listener: (user: AuthUser | null) => void): () => void;
   current(): AuthUser | null;
   signIn(): Promise<AuthUser | null>;
+  googleAvailable?: boolean;
   signOut(): Promise<void | string>;
   reauthenticate?(deletion?: boolean): Promise<boolean>;
   signInApple?(): Promise<AuthUser | null>;
@@ -28,6 +30,10 @@ function message(error: unknown): string {
   if (error instanceof AuthError) return error.message;
   const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
   switch (code) {
+    case 'invalid-config':
+      return 'Firebase native konfiguratsiyasi tanlangan muhitga mos emas.';
+    case 'native-unavailable':
+      return 'Firebase moduli bu buildda mavjud emas.';
     case 'auth/network-request-failed':
       return 'Internet aloqasini tekshirib, qayta urinib ko‘ring.';
     case 'auth/user-disabled':
@@ -84,17 +90,23 @@ export function createAuthSession(open: () => Promise<AuthPort | null>) {
 
   function initialize() {
     if (boot) return boot;
+    const timer = setTimeout(() => {
+      if (state.mode === 'restoring') { guest = !port; finish(readCurrent()); }
+    }, 10000);
     boot = Promise.resolve().then(open).then((adapter) => {
       port = adapter;
       if (!adapter) {
+        clearTimeout(timer);
         guest = true;
         finish(null);
         return;
       }
       unsubscribe = adapter.observe((user) => {
+        clearTimeout(timer);
         if (!operation && !isSignedOutUser(user)) finish(user);
       });
     }).catch((error: unknown) => {
+      clearTimeout(timer);
       unsubscribe?.();
       port = null;
       guest = true;
@@ -157,6 +169,7 @@ export function createAuthSession(open: () => Promise<AuthPort | null>) {
 
   return {
     initialize, signIn, signOut, continueAsGuest, reauthenticate,
+    googleAvailable: () => !!port && port.googleAvailable !== false,
     appleAvailable: () => !!port?.signInApple,
     async linkApple() {
       const current = state.user;

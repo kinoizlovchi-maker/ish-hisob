@@ -1,6 +1,7 @@
+import { currencies, type Currency } from '../../../functions/src/payroll';
 import { zipSync, strToU8 } from 'fflate';
 import { workDate } from '@/core/datetime';
-import { containsDate, shiftEarnings, summarizePayroll, type DateRange } from '@/core/payroll';
+import { containsDate, summarizePayroll, type DateRange } from '@/core/payroll';
 import type { Shift } from '@/types/shift';
 import type { Advance } from '@/types/advance';
 
@@ -13,29 +14,36 @@ type Cell = string | number | bigint;
 export type Table = readonly (readonly Cell[])[];
 
 export function payrollTable(
-  shifts: readonly Shift[], advances: readonly Advance[], period: DateRange, label: ReportLabels, locale: string,
+  shifts: readonly Shift[], advances: readonly Advance[], period: DateRange, label: ReportLabels, locale: string, currency: Currency = 'UZS',
 ): Table {
-  const result = summarizePayroll(shifts, advances, period);
+  const result = summarizePayroll(shifts, advances, period, currency);
+  const major = (amount: bigint | number) => {
+    const digits = currencies[currency];
+    if (!digits) return amount;
+    const minor = BigInt(amount);
+    const absolute = (minor < 0n ? -minor : minor).toString().padStart(digits + 1, '0');
+    return (minor < 0n ? '-' : '') + absolute.slice(0, -digits) + '.' + absolute.slice(-digits);
+  };
   const time = new Intl.DateTimeFormat(locale, { dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Tashkent' });
   const subject = (record: (Shift | Advance) & { subjectUid?: unknown }): string[] =>
     label.subject ? [typeof record.subjectUid === 'string' ? record.subjectUid : ''] : [];
   const headings = label.subject ? [label.subject] : [];
   const output: Cell[][] = [
-    [label.title], [period.start + ' — ' + period.end],
+    [label.title + ' · ' + currency], [period.start + ' — ' + period.end],
     [label.worked, (result.workedMs / 3600000).toFixed(2)],
-    [label.earned, result.earnings], [label.advances, result.advancesTotal], [label.balance, result.remaining], [],
+    [label.earned, major(result.earnings)], [label.advances, major(result.advancesTotal)], [label.balance, major(result.remaining)], [],
     [label.shifts], [...headings, label.date, label.start, label.end, label.worked, label.rate, label.earned],
   ];
   for (const shift of shifts) {
     const start = Date.parse(shift.startedAt);
-    if (!shift.endedAt || !containsDate(period, workDate(start))) continue;
+    if (!shift.endedAt || (shift.payroll?.currency ?? 'UZS') !== currency || !containsDate(period, workDate(start))) continue;
     const end = Date.parse(shift.endedAt);
     output.push([...subject(shift), workDate(start), time.format(start), time.format(end), ((end - start) / 3600000).toFixed(2),
-      shift.hourlyRate, shiftEarnings(shift)]);
+      major(shift.payroll?.amount ?? shift.hourlyRate), major(result.earningsByShift.get(shift.id) ?? 0n)]);
   }
   output.push([], [label.advances], [...headings, label.date, label.amount, label.note]);
   for (const advance of advances) {
-    if (containsDate(period, advance.date)) output.push([...subject(advance), advance.date, advance.amount, advance.note]);
+    if ((advance.currency ?? 'UZS') === currency && containsDate(period, advance.date)) output.push([...subject(advance), advance.date, major(advance.amount), advance.note]);
   }
   return output;
 }

@@ -1,6 +1,7 @@
 import type { Advance } from '../../types/advance';
 import type { Shift } from '../../types/shift';
 import { addCalendarDays, calendarDate, calendarParts, daysInMonth, workDate } from '../datetime';
+import { payrollAmount, scheduledDays, type Currency } from '../../../functions/src/payroll';
 import { workedMilliseconds } from '../shifts';
 
 export interface DateRange {
@@ -32,20 +33,38 @@ export function calendarMonth(year: number, month: number): DateRange {
 }
 
 export function shiftEarnings(shift: Shift): bigint {
-  return (BigInt(workedMilliseconds(shift)) * BigInt(shift.hourlyRate) + 1_800_000n) / 3_600_000n;
+  return shift.endedAt ? payrollAmount(shift.payroll, shift.hourlyRate, workedMilliseconds(shift)) : 0n;
 }
 
-export function summarizePayroll(shifts: readonly Shift[], advances: readonly Advance[], range: DateRange) {
+export function summarizePayroll(shifts: readonly Shift[], advances: readonly Advance[], range: DateRange, currency: Currency = 'UZS') {
+  const earningsByShift = new Map<string, bigint>();
+  const creditedDays = new Set<string>();
   const earningsByDate = new Map<string, bigint>();
   const groups = new Map<number, { hours: number; count: number; total: bigint }>();
   let workedMs = 0;
   let earnings = 0n;
-  for (const shift of shifts) {
-    if (shift.endedAt === null) continue;
+  const ordered = [...shifts].sort((a, b) => a.startedAt.localeCompare(b.startedAt) || a.id.localeCompare(b.id));
+  for (const shift of ordered) {
+    if (shift.endedAt === null || (shift.payroll?.currency ?? 'UZS') !== currency) continue;
     const date = workDate(Date.parse(shift.startedAt));
     if (!containsDate(range, date)) continue;
     const duration = workedMilliseconds(shift);
-    const amount = shiftEarnings(shift);
+    const payroll = shift.payroll;
+    let amount = shiftEarnings(shift);
+    if (payroll?.method === 'daily' || payroll?.method === 'monthly') {
+      const key = payroll.method + ':' + date;
+      if (creditedDays.has(key)) amount = 0n;
+      else if (payroll.method === 'monthly' && payroll.monthly) {
+        const period = payroll.monthly;
+        const ordinal = containsDate(period, date) && scheduledDays(date, date, period.weekdays)
+          ? scheduledDays(period.start, date, period.weekdays) : 0;
+        const rate = BigInt(payroll.amount);
+        const count = BigInt(period.scheduledDays);
+        amount = ordinal ? (rate * BigInt(ordinal)) / count - (rate * BigInt(ordinal - 1)) / count : 0n;
+      }
+      creditedDays.add(key);
+    }
+    earningsByShift.set(shift.id, amount);
     workedMs += duration;
     earnings += amount;
     earningsByDate.set(date, (earningsByDate.get(date) ?? 0n) + amount);
@@ -55,10 +74,10 @@ export function summarizePayroll(shifts: readonly Shift[], advances: readonly Ad
     group.total += amount;
     groups.set(hours, group);
   }
-  const advancesTotal = sumAdvances(advances.filter((advance) => containsDate(range, advance.date)));
+  const advancesTotal = sumAdvances(advances.filter((advance) => containsDate(range, advance.date) && (advance.currency ?? 'UZS') === currency));
   return {
     workedMs, days: earningsByDate.size, earnings, advancesTotal,
-    remaining: earnings - advancesTotal, earningsByDate,
+    remaining: earnings - advancesTotal, earningsByDate, earningsByShift,
     groups: Array.from(groups.values()).sort((a, b) => b.hours - a.hours),
   };
 }

@@ -7,7 +7,7 @@ import { workedMilliseconds } from '@/core/shifts';
 import type { Shift } from '@/types/shift';
 import { useI18n } from '@/localization/preferences';
 
-export function ShiftDetail({ shift }: { shift: Shift }) {
+export function ShiftDetail({ shift, earnings }: { shift: Shift; earnings?: bigint }) {
   const { t, date, money, duration } = useI18n();
   const start = new Date(shift.startedAt);
   const end = shift.endedAt ? new Date(shift.endedAt) : null;
@@ -18,9 +18,9 @@ export function ShiftDetail({ shift }: { shift: Shift }) {
       {end ? <>
         <ThemedText type="small"><ThemedText type="smallBold">{t('endTime')} </ThemedText>{date(end, { dateStyle: 'medium', timeStyle: 'short' })}</ThemedText>
         <ThemedText type="small">{t('worked')} · {duration(workedMilliseconds(shift))}</ThemedText>
-        <ThemedText type="small">{t('earned')} · {money(shiftEarnings(shift))}</ThemedText>
+        <ThemedText type="small">{t('earned')} · {money(earnings ?? shiftEarnings(shift), shift.payroll?.currency)}</ThemedText>
       </> : null}
-      <ThemedText type="small" themeColor="textSecondary">{t('rate')} · {money(shift.hourlyRate)}</ThemedText>
+      <ThemedText type="small" themeColor="textSecondary">{t('rate')} · {money(shift.payroll?.amount ?? shift.hourlyRate, shift.payroll?.currency)}</ThemedText>
     </View>
   );
 }

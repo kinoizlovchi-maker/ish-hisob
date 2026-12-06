@@ -89,6 +89,6 @@ export function createFirebaseRepositories(reader: FirebaseReader, scope: Fireba
 /** Call from a future authenticated session. Firestore Rules verify the actual Firebase UID. */
 export async function connectFirebaseRepositories(scope: FirebaseScope) {
   accountPath(scope);
-  const reader = await connectFirebaseReader();
+  const reader = await connectFirebaseReader(scope.uid);
   return reader ? createFirebaseRepositories(reader, scope) : null;
 }

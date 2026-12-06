@@ -1,3 +1,4 @@
+import type { Currency, PayrollSnapshot } from '../../../functions/src/payroll';
 import type { Advance } from '@/types/advance';
 import type { WorkplaceSnapshot } from '@/core/shifts/gps';
 import type { Shift } from '@/types/shift';
@@ -39,12 +40,12 @@ export interface Records<T> {
 }
 
 export type ShiftChange =
-  | { mode: 'start'; id: string; at: Date; workplaceSnapshot?: WorkplaceSnapshot }
+  | { mode: 'start'; id: string; at: Date; workplaceSnapshot?: WorkplaceSnapshot; payroll?: PayrollSnapshot }
   | { mode: 'end'; id: string; at: Date };
 
 export type AdvanceChange =
-  | { mode: 'add' | 'edit'; id: string; amount: string; note: string; date?: string }
-  | { mode: 'remove'; id: string };
+  | { mode: 'add' | 'edit'; id: string; amount: string; note: string; date?: string; currency?: Currency; startDay?: number }
+  | { mode: 'remove'; id: string; startDay?: number };
 
 export interface ShiftRepository {
   load(): Promise<Records<ShiftRecord>>;

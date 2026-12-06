@@ -6,6 +6,8 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { AlertCircle, Inbox, X } from 'lucide-react-native';
 
+import { decorativeProps } from './decorative';
+import { SheetBackdrop } from './sheet-backdrop';
 import { ThemedText } from '@/components/themed-text';
 import { useTheme } from '@/hooks/use-theme';
 import { useI18n } from '@/localization/preferences';
@@ -106,8 +108,8 @@ export function StateCard({ loading, error, empty, retry }: {
   if (loading && !error) {
     return <Panel style={{ minHeight: 92 }}>
       <ThemedText accessibilityLiveRegion="polite" type="small" themeColor="textSecondary">{t('load')}</ThemedText>
-      <View accessibilityElementsHidden style={{ height: 12, width: '68%', backgroundColor: theme.backgroundSelected, borderRadius: 8 }} />
-      <View accessibilityElementsHidden style={{ height: 12, width: '44%', backgroundColor: theme.backgroundSelected, borderRadius: 8 }} />
+      <View {...decorativeProps} style={{ height: 12, width: '68%', backgroundColor: theme.backgroundSelected, borderRadius: 8 }} />
+      <View {...decorativeProps} style={{ height: 12, width: '44%', backgroundColor: theme.backgroundSelected, borderRadius: 8 }} />
     </Panel>;
   }
   if (!error && !empty) return null;
@@ -126,8 +128,8 @@ export function Sheet({ title, onClose, children, busy }: PropsWithChildren<{ ti
   return (
     <Modal transparent animationType="none" onRequestClose={close}>
       <KeyboardAvoidingView style={styles.overlay} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <Pressable accessibilityElementsHidden importantForAccessibility="no" style={StyleSheet.absoluteFill} onPress={close} />
-        <SafeAreaView edges={['bottom', 'left', 'right']} accessibilityViewIsModal
+        <SheetBackdrop onClose={close} />
+        <SafeAreaView edges={['bottom', 'left', 'right']} {...(Platform.OS === 'ios' ? { accessibilityViewIsModal: true } : {})}
           style={[styles.sheet, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
           <View style={layout.between}>
             <View style={layout.grow}><SectionTitle>{title}</SectionTitle></View>

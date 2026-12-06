@@ -1,3 +1,7 @@
+import { parseMinor } from '../../../functions/src/payroll';
+import { snapshotFor } from '@/core/payroll/policy';
+import { useOrganizationScope } from '@/features/business/scope';
+import { usePersonalPayroll } from '@/features/onboarding/context';
 import { track } from '@/features/telemetry/runtime';
 import { router } from 'expo-router';
 import { CalendarDays, ChevronLeft, ChevronRight, Clock3, MapPin, UserRound } from 'lucide-react-native';
@@ -29,9 +33,15 @@ const weekdays = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'satur
 
 export default function HomeScreen() {
   const theme = useTheme();
-  const { t, date, money, duration, error: translateError } = useI18n();
+  const { t, date, money: formatMoney, duration, error: translateError } = useI18n();
   const auth = useAuth();
   const data = useScopedWorkData();
+  const organization = useOrganizationScope(auth.user);
+  const personal = usePersonalPayroll();
+  const policy = organization ? undefined : personal;
+  const currency = policy?.currency ?? 'UZS';
+  const money = (value: bigint | number) => formatMoney(value, currency);
+  const [variable, setVariable] = useState('');
   const today = useWorkDate();
   const shifts = useWorkRecords(data.shifts);
   const advances = useWorkRecords(data.advances);
@@ -40,8 +50,8 @@ export default function HomeScreen() {
   const [selectedDay, selectDay] = useState<string | null>(null);
   const day = selectedDay ?? today;
   const { year, month } = calendarParts(day);
-  const summary = useMemo(() => summarizePayroll(shifts.data?.records ?? [], advances.data?.records ?? [], calendarMonth(year, month)),
-    [shifts.data, advances.data, year, month]);
+  const summary = useMemo(() => summarizePayroll(shifts.data?.records ?? [], advances.data?.records ?? [], calendarMonth(year, month), currency),
+    [shifts.data, advances.data, year, month, currency]);
   const shiftRecords = shifts.data?.records;
   const indexed = useMemo(() => {
     const rows = new Map<string, NonNullable<typeof shiftRecords>[number][]>();
@@ -83,6 +93,7 @@ export default function HomeScreen() {
 
   function openPicker() {
     resetTime();
+    setVariable('');
     setPicker(active ? { mode: 'end', id: active.id } : {mode: 'start', id: newRecordId()});
   }
 
@@ -96,13 +107,20 @@ export default function HomeScreen() {
       const selected = modified ? workInstant(workDate(initial), hours.padStart(2, '0') + ':' + minutes.padStart(2, '0')) : initial;
       if (selected.getTime() > Date.now()) throw new Error(t('dateFuture'));
       if (picker.mode === 'start') {
-        setGpsChecking(true);
-        const sample = await readFreshLocation();
-        const current = await getWorkplace(data);
-        if (!current) throw new Error(t('noPlace'));
-        const now = Date.now();
-        if (workDate(selected) !== workDate(now)) throw new Error(t('badDates'));
-        await data.saveShift({ mode: 'start', id: picker.id, at: selected, workplaceSnapshot: workplaceSnapshot(sample, current, now) });
+        const amount = policy?.method === 'variable' ? parseMinor(variable, currency) : undefined;
+        if (amount === null) { setFormError(t('validAmount')); return; }
+        const payroll = policy ? snapshotFor(policy, workDate(selected), amount) : undefined;
+        let proof;
+        if (policy?.gps !== false) {
+          setGpsChecking(true);
+          const current = await getWorkplace(data);
+          if (!current) throw new Error(t('noPlace'));
+          const sample = await readFreshLocation();
+          const now = Date.now();
+          if (workDate(selected) !== workDate(now)) throw new Error(t('badDates'));
+          proof = workplaceSnapshot(sample, current, now);
+        }
+        await data.saveShift({ mode: 'start', id: picker.id, at: selected, workplaceSnapshot: proof, payroll });
       } else {
         await data.saveShift({ mode: 'end', id: picker.id, at: selected });
       }
@@ -119,7 +137,7 @@ export default function HomeScreen() {
 
   return (
     <Screen>
-      <PageHeading title="IshHisob" caption={t('hello') + ', ' + (auth.user?.displayName || t('guest'))}
+      <PageHeading title="IshHisob" caption={t('hello') + ', ' + (policy?.name || auth.user?.displayName || t('guest'))}
         action={<IconButton label={t('profile')} onPress={() => router.navigate('/profile')}><UserRound size={19} color={theme.accent} /></IconButton>} />
       <View style={layout.between}>
         <ThemedText type="small" themeColor="textSecondary" style={layout.grow}>{date(today, { dateStyle: 'full' })}</ThemedText>
@@ -152,8 +170,8 @@ export default function HomeScreen() {
             <ThemedText type="small" themeColor="textSecondary">{t(gpsChecking ? 'gpsChecking' : 'gpsReady')}</ThemedText>
           </View>
         </View>
-        <Button tone="primary" onPress={openPicker} disabled={status === 'completed' || !shifts.data || !!shifts.error}
-          label={t(active ? 'shiftEnd' : status === 'completed' ? 'shiftDone' : 'shiftStart')} />
+        <Button tone="primary" onPress={openPicker} disabled={(!policy && status === 'completed') || !shifts.data || !!shifts.error}
+          label={t(active ? 'shiftEnd' : !policy && status === 'completed' ? 'shiftDone' : 'shiftStart')} />
       </Panel>
       <Panel>
         <View style={layout.row}><CalendarDays size={18} color={theme.accent} /><SectionTitle>{t('calendar')}</SectionTitle></View>
@@ -190,13 +208,15 @@ export default function HomeScreen() {
       </Panel>
       <Panel>
         <SectionTitle>{date(day, { dateStyle: 'long' })}</SectionTitle>
-        {indexed.get(day)?.length ? indexed.get(day)?.map(shift => <ShiftDetail key={shift.id} shift={shift} />) :
+        {indexed.get(day)?.length ? indexed.get(day)?.map(shift => <ShiftDetail key={shift.id} shift={shift} earnings={summarizePayroll(indexed.get(day) ?? [], [], { start: day, end: day }, shift.payroll?.currency).earningsByShift.get(shift.id)} />) :
           <ThemedText type="small" themeColor="textSecondary">{t('noShift')}</ThemedText>}
         {ready ? <ThemedText type="small" themeColor="textSecondary">{t('worked')} · {duration(summary.workedMs)}</ThemedText> : null}
       </Panel>
       <ShiftRecovery entries={shifts.data?.recovery ?? []} />
       {picker ? (
         <Sheet title={t(picker.mode === 'start' ? 'startTime' : 'endTime')} busy={busy} onClose={() => setPicker(null)}>
+          {picker.mode === 'start' && policy?.method === 'variable' ? <Field label={t('amount') + ' · ' + currency} value={variable}
+            maxLength={20} keyboardType="decimal-pad" onChangeText={setVariable} /> : null}
           <ThemedText type="small" themeColor="textSecondary">{date(initial, { dateStyle: 'long' })}</ThemedText>
           <View style={layout.row}>
             <View style={layout.grow}><Field label={t('hour')} value={hours} onChangeText={value => { setHours(value.replace(/\D/g, '')); setModified(true); }}

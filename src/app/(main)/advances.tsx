@@ -1,3 +1,8 @@
+import { currencies, parseMinor } from '../../../functions/src/payroll';
+import { policyPeriod } from '@/core/payroll/policy';
+import { usePersonalPayroll } from '@/features/onboarding/context';
+import { useOrganizationScope } from '@/features/business/scope';
+import { useAuth } from '@/services/auth';
 import { TestBanner } from '@/features/ads/banner';
 import { Pencil, Plus, Trash2, Wallet } from 'lucide-react-native';
 import { useMemo, useRef, useState } from 'react';
@@ -6,9 +11,8 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { ThemedText } from '@/components/themed-text';
 import { Badge, Button, Field, IconButton, PageHeading, Panel, SectionTitle, Sheet, StateCard, layout } from '@/components/ui/primitives';
-import { canChangeAdvance, parseAdvanceAmount } from '@/core/advances';
 import { isCalendarDate, workDate } from '@/core/datetime';
-import { containsDate, payrollPeriod, sumAdvances } from '@/core/payroll';
+import { containsDate, sumAdvances } from '@/core/payroll';
 import { useScopedWorkData } from '@/data/state/context';
 import { newRecordId } from '@/data/storage/ids';
 import { useTheme } from '@/hooks/use-theme';
@@ -17,13 +21,25 @@ import { useWorkRecords } from '@/hooks/use-work-records';
 import { useI18n } from '@/localization/preferences';
 import type { Advance } from '@/types/advance';
 
+function minorInput(amount: number, currency: keyof typeof currencies) {
+  const digits = currencies[currency];
+  if (!digits) return String(amount);
+  const raw = String(amount).padStart(digits + 1, '0');
+  return raw.slice(0, -digits) + '.' + raw.slice(-digits);
+}
+
 interface Draft {
-  id: string; editing: boolean; amount: string; note: string; date: string;
+  id: string; editing: boolean; amount: string; note: string; date: string; currency: keyof typeof currencies;
 }
 
 export default function AdvancesScreen() {
   const theme = useTheme();
   const data = useScopedWorkData();
+  const personal = usePersonalPayroll();
+  const { user } = useAuth();
+  const org = useOrganizationScope(user);
+  const policy = org ? undefined : personal;
+  const currency = policy?.currency ?? 'UZS';
   const advances = useWorkRecords(data.advances);
   const settings = useWorkRecords(data.settings);
   const { t, money, date, error: translateError } = useI18n();
@@ -35,17 +51,17 @@ export default function AdvancesScreen() {
   const lock = useRef(false);
   const records = useMemo(() => [...(advances.data?.records ?? [])].sort((a, b) => b.date.localeCompare(a.date) ||
     b.createdAt.localeCompare(a.createdAt)), [advances.data]);
-  const total = useMemo(() => sumAdvances(records), [records]);
+  const total = useMemo(() => sumAdvances(records.filter(item => (item.currency ?? 'UZS') === currency)), [records, currency]);
   const payday = settings.data?.current.payday ?? 5;
   const editAllowed = (advance: Advance) => !!settings.data && !settings.data.needsReview && !settings.error &&
-    canChangeAdvance(advance, new Date(), payday);
+    containsDate(policyPeriod(today, policy, payday), advance.date);
   const ready = !!advances.data && !!settings.data;
 
   function open(item?: Advance) {
     if (lock.current) return;
     setError('');
-    setDraft(item ? { id: item.id, editing: true, amount: String(item.amount), note: item.note, date: item.date }
-      : { id: newRecordId(), editing: false, amount: '', note: '', date: today });
+    setDraft(item ? { id: item.id, editing: true, amount: minorInput(item.amount, item.currency ?? 'UZS'), note: item.note, date: item.date, currency: item.currency ?? 'UZS' }
+      : { id: newRecordId(), editing: false, amount: '', note: '', date: today, currency });
   }
 
   async function save() {
@@ -53,12 +69,15 @@ export default function AdvancesScreen() {
     const current = workDate();
     if (!isCalendarDate(draft.date)) { setError(t('badDates')); return; }
     if (draft.date > current) { setError(t('dateFuture')); return; }
-    if (!containsDate(payrollPeriod(current, payday), draft.date)) { setError(t('dateLocked')); return; }
-    try { parseAdvanceAmount(draft.amount); } catch { setError(t('validAmount')); return; }
+    const period = policyPeriod(current, policy, payday);
+    if (!containsDate(period, draft.date)) { setError(t('dateLocked')); return; }
+    const amount = parseMinor(draft.amount, draft.currency, Number.MAX_SAFE_INTEGER);
+    if (amount === null) { setError(t('validAmount')); return; }
     lock.current = true;
     setBusy(true);
     try {
-      await data.saveAdvance({ mode: draft.editing ? 'edit' : 'add', id: draft.id, amount: draft.amount, note: draft.note, date: draft.date });
+      await data.saveAdvance({ mode: draft.editing ? 'edit' : 'add', id: draft.id, amount: String(amount), note: draft.note, date: draft.date,
+        currency: draft.currency, startDay: policy?.startDay });
       setDraft(undefined);
     } catch (cause) {
       setError(translateError(cause));
@@ -78,7 +97,7 @@ export default function AdvancesScreen() {
         if (lock.current) return;
         lock.current = true;
         setBusy(true);
-        void data.saveAdvance({ mode: 'remove', id: item.id }).catch(cause => Alert.alert(t('workError'), translateError(cause)))
+        void data.saveAdvance({ mode: 'remove', id: item.id, startDay: policy?.startDay }).catch(cause => Alert.alert(t('workError'), translateError(cause)))
           .finally(() => { lock.current = false; setBusy(false); });
       } },
     ]);
@@ -93,7 +112,7 @@ export default function AdvancesScreen() {
           <StateCard loading={!ready} error={advances.error || settings.error ? t('workError') : ''} retry={data.refresh} />
           {advances.data ? <Panel style={{ backgroundColor: theme.hero, borderColor: theme.hero }}>
             <View style={layout.row}><Wallet size={20} color={theme.heroMuted} /><ThemedText type="smallBold" themeColor="heroMuted">{t('advanceTotal')}</ThemedText></View>
-            <ThemedText themeColor="heroText" style={styles.total}>{money(total)}</ThemedText>
+            <ThemedText themeColor="heroText" style={styles.total}>{money(total, currency)}</ThemedText>
           </Panel> : null}
           <Button tone="primary" label={t('addAdvance')} icon={<Plus size={18} color="#fff" />}
             disabled={!ready || settings.data?.needsReview || !!settings.error || !!advances.error || busy} onPress={() => open()} />
@@ -105,7 +124,7 @@ export default function AdvancesScreen() {
         renderItem={({ item }) => (
           <Panel>
             <View style={layout.between}>
-              <View style={layout.grow}><ThemedText style={styles.amount}>{money(item.amount)}</ThemedText>
+              <View style={layout.grow}><ThemedText style={styles.amount}>{money(item.amount, item.currency)}</ThemedText>
                 <ThemedText type="small" themeColor="textSecondary">{date(item.date)}</ThemedText></View>
               <View style={layout.wrap}>
                 <IconButton label={t('edit')} disabled={!editAllowed(item) || busy} onPress={() => open(item)}><Pencil size={17} color={theme.accent} /></IconButton>
@@ -118,7 +137,7 @@ export default function AdvancesScreen() {
         )}
       />
       {draft ? <Sheet title={t(draft.editing ? 'editAdvance' : 'addAdvance')} busy={busy} onClose={() => setDraft(undefined)}>
-        <Field label={t('amount')} value={draft.amount} onChangeText={amount => setDraft({ ...draft, amount })} keyboardType="number-pad" editable={!busy} />
+        <Field label={t('amount')} value={draft.amount} onChangeText={amount => setDraft({ ...draft, amount })} keyboardType="decimal-pad" editable={!busy} />
         <Field label={t('date')} value={draft.date} placeholder="YYYY-MM-DD" onChangeText={date => setDraft({ ...draft, date })}
           maxLength={10} autoCorrect={false} editable={!busy} />
         <Field label={t('note')} value={draft.note} onChangeText={note => setDraft({ ...draft, note })} maxLength={500} multiline editable={!busy} />

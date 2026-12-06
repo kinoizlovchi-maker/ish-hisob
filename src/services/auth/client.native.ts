@@ -2,41 +2,28 @@ import Constants from 'expo-constants';
 import { Platform } from 'react-native';
 
 import { firebaseConfig } from '@/config/firebase';
+import { nativeFirebaseApp } from '@/services/firebase/native-app.native';
+import { nativeAppCheck } from '@/services/firebase/app-check.native';
+import { googleOptions } from './google-config';
+import { recordGoogleSignIn } from './google-proof.native';
 import { AuthError, type AuthPort, type AuthUser } from './session';
-
-const CLIENT_ID = /^[0-9]+-[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/;
 
 export async function openAuth(): Promise<AuthPort | null> {
   const config = firebaseConfig();
   if (config.status === 'disabled') return null;
   if (config.status === 'invalid') throw new AuthError(config.message);
-  const extra: unknown = Constants.expoConfig?.extra?.firebaseGoogle;
-  if (typeof extra !== 'object' || extra === null || !('webClientId' in extra) ||
-      typeof extra.webClientId !== 'string' || !CLIENT_ID.test(extra.webClientId) ||
-      !('iosClientId' in extra) || typeof extra.iosClientId !== 'string' || !CLIENT_ID.test(extra.iosClientId)) {
-    throw new AuthError('Google OAuth sozlamalari mavjud emas. Mehmon rejimidan foydalanishingiz mumkin.');
-  }
-
-  let modules;
-  try {
-    modules = await Promise.all([
-      import('@react-native-firebase/app'),
-      import('@react-native-firebase/auth'),
-      import('@react-native-google-signin/google-signin'),
-    ]);
-  } catch {
-    throw new AuthError('Google orqali kirish uchun IshHisob native buildi kerak.');
-  }
-  const [firebase, firebaseAuth, google] = modules;
-  const app = firebase.getApp();
-  if (app.options.projectId !== config.projectId || !app.options.appId) {
-    throw new AuthError('Native Firebase konfiguratsiyasi tanlangan loyihaga mos emas.');
-  }
+  const options = googleOptions(Constants.expoConfig?.extra?.firebaseGoogle, Platform.OS, config.projectId);
+  const [app, firebaseAuth] = await Promise.all([nativeFirebaseApp(config.projectId), import('@react-native-firebase/auth')]);
+  await nativeAppCheck(app);
   const auth = firebaseAuth.getAuth(app);
-  google.GoogleSignin.configure({ webClientId: extra.webClientId, iosClientId: extra.iosClientId });
+  const google = options ? await import('@react-native-google-signin/google-signin').then(library => {
+    library.GoogleSignin.configure(options);
+    return library;
+  }).catch(() => null) : null;
 
-  const profile = (user: Omit<AuthUser, 'projectId'> | null): AuthUser | null => user ? ({
+  const profile = (user: NonNullable<typeof auth.currentUser> | null, isNewUser?: boolean): AuthUser | null => user ? ({
     uid: user.uid, projectId: config.projectId, displayName: user.displayName, email: user.email, photoURL: user.photoURL,
+    returning: isNewUser === undefined ? Date.parse(user.metadata.lastSignInTime ?? '') - Date.parse(user.metadata.creationTime ?? '') > 300000 : !isNewUser,
   }) : null;
 
   const apple = Platform.OS === 'ios' && process.env.EXPO_PUBLIC_APPLE_AUTH_ENABLED === 'true'
@@ -63,6 +50,7 @@ export async function openAuth(): Promise<AuthPort | null> {
   }
 
   async function googleCredential() {
+    if (!google) throw new AuthError('Google OAuth sozlamalari bu platformada mavjud emas.');
     if (Platform.OS === 'android') await google.GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
       const result = await google.GoogleSignin.signIn().catch((cause: unknown) => {
         if (google.isErrorWithCode(cause) && cause.code === google.statusCodes.SIGN_IN_CANCELLED) return null;
@@ -74,18 +62,26 @@ export async function openAuth(): Promise<AuthPort | null> {
   }
 
   return {
-    observe: (listener) => firebaseAuth.onAuthStateChanged(auth, (user) => listener(profile(user))),
+    googleAvailable: google !== null,
+    observe: (listener) => firebaseAuth.onAuthStateChanged(auth, (user) => {
+      if (!user) recordGoogleSignIn();
+      listener(profile(user));
+    }),
     current: () => profile(auth.currentUser),
     async signIn() {
       const credential = await googleCredential();
       if (!credential) return null;
       const result = await firebaseAuth.signInWithCredential(auth, credential);
-      return profile(result.user);
+      recordGoogleSignIn(result.user.uid);
+      return profile(result.user, firebaseAuth.getAdditionalUserInfo(result)?.isNewUser);
     },
     ...(apple ? {
       async signInApple() {
         const value = await appleCredential();
-        return value ? profile((await firebaseAuth.signInWithCredential(auth, value.credential)).user) : null;
+        if (!value) return null;
+        const result = await firebaseAuth.signInWithCredential(auth, value.credential);
+        recordGoogleSignIn();
+        return profile(result.user, firebaseAuth.getAdditionalUserInfo(result)?.isNewUser);
       },
       async linkApple() {
         const current = auth.currentUser;
@@ -103,6 +99,7 @@ export async function openAuth(): Promise<AuthPort | null> {
       const credential = appleLinked ? appleValue?.credential : await googleCredential();
       if (!credential || auth.currentUser?.uid !== user.uid) return false;
       await firebaseAuth.reauthenticateWithCredential(user, credential);
+      if (auth.currentUser?.uid !== user.uid) return false;
       if (deletion && appleLinked) {
         if (!appleValue?.code) throw new AuthError('Apple authorization code unavailable.');
         await firebaseAuth.revokeToken(auth, appleValue.code);
@@ -112,6 +109,8 @@ export async function openAuth(): Promise<AuthPort | null> {
     },
     async signOut() {
       await firebaseAuth.signOut(auth);
+      recordGoogleSignIn();
+      if (!google) return;
       try {
         await google.GoogleSignin.signOut();
       } catch {

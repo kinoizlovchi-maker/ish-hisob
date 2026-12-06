@@ -1,3 +1,4 @@
+import { isCurrency } from '../../../../functions/src/payroll';
 import { WORK_TIME_ZONE } from '@/core/datetime';
 import { validAdvanceRecord, validShiftRecord } from '@/data/migrations/workRecords';
 import { iso, object, positiveInteger, validCoordinates, validId, validMetadata, validSettings } from '@/data/validation';
@@ -46,15 +47,16 @@ function decode(document: CloudDocument, accountId: string): (Record<string, unk
 
 export function decodeShift(document: CloudDocument, accountId: string, uid: string) {
   const value = decode(document, accountId);
-  if (!value || value.subjectUid !== uid || value.currency !== FIRESTORE_CURRENCY || value.timeZone !== WORK_TIME_ZONE) return null;
+  if (!value || value.subjectUid !== uid || !isCurrency(value.currency) || value.timeZone !== WORK_TIME_ZONE) return null;
+  if (accountId.startsWith('org_') && (value.payroll !== undefined || value.currency !== FIRESTORE_CURRENCY)) return null;
   const entry = { ...value, startedAt: timestamp(value.startedAt), endedAt: value.endedAt === null ? null : timestamp(value.endedAt) };
-  return validShiftRecord(entry) ? entry : null;
+  return validShiftRecord(entry) && (entry.payroll?.currency ?? FIRESTORE_CURRENCY) === value.currency ? entry : null;
 }
 
 export function decodeAdvance(document: CloudDocument, accountId: string, uid: string) {
   const value = decode(document, accountId);
-  if (!value || value.subjectUid !== uid || value.currency !== FIRESTORE_CURRENCY ||
-      value.timeZone !== WORK_TIME_ZONE || value.deletedAt !== null) return null;
+  if (!value || value.subjectUid !== uid || !isCurrency(value.currency) ||
+      (accountId.startsWith('org_') && value.currency !== FIRESTORE_CURRENCY) || value.timeZone !== WORK_TIME_ZONE || value.deletedAt !== null) return null;
   return validAdvanceRecord(value) ? value : null;
 }
 

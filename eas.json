@@ -2,6 +2,7 @@
   "cli": { "version": ">= 13.0.0" },
   "build": {
     "preview": {
+      "environment": "preview",
       "android": { "buildType": "apk" }
     }
   }

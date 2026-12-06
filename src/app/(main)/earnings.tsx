@@ -1,3 +1,8 @@
+import { estimatePayroll, policyPeriod } from '@/core/payroll/policy';
+import { setupCopy } from '@/features/onboarding/copy';
+import { usePersonalPayroll } from '@/features/onboarding/context';
+import { useOrganizationScope } from '@/features/business/scope';
+import { useAuth } from '@/services/auth';
 import { ChevronLeft, ChevronRight, SlidersHorizontal } from 'lucide-react-native';
 import { useMemo, useState } from 'react';
 import { TestBanner } from '@/features/ads/banner';
@@ -12,7 +17,7 @@ import { ShiftDetail } from '@/components/shift-detail';
 import { ThemedText } from '@/components/themed-text';
 import { Badge, Button, Field, IconButton, PageHeading, Panel, SectionTitle, Sheet, StateCard, layout } from '@/components/ui/primitives';
 import { addCalendarDays, isCalendarDate, workDate } from '@/core/datetime';
-import { containsDate, payrollPeriod, shiftEarnings, summarizePayroll, type DateRange } from '@/core/payroll';
+import { containsDate, summarizePayroll, type DateRange } from '@/core/payroll';
 import { useScopedWorkData } from '@/data/state/context';
 import { useTheme } from '@/hooks/use-theme';
 import { useWorkDate } from '@/hooks/use-work-date';
@@ -22,8 +27,15 @@ import type { Shift } from '@/types/shift';
 
 export default function EarningsScreen() {
   const theme = useTheme();
-  const { t, date, money, duration, locale } = useI18n();
+  const { t, date, money: formatMoney, duration, locale, language } = useI18n();
   const data = useScopedWorkData();
+  const { user } = useAuth();
+  const org = useOrganizationScope(user);
+  const personal = usePersonalPayroll();
+  const policy = org ? undefined : personal;
+  const [selectedCurrency, selectCurrency] = useState<'UZS' | 'USD' | 'EUR'>();
+  const currency = selectedCurrency ?? policy?.currency ?? 'UZS';
+  const money = (value: bigint | number) => formatMoney(value, currency);
   const today = useWorkDate();
   const entitlement = useEntitlement();
   const [reportError, setReportError] = useState(false);
@@ -38,14 +50,15 @@ export default function EarningsScreen() {
   const [filterError, setFilterError] = useState(false);
   const [active, setActive] = useState<Shift>();
   const payday = settings.data?.current.payday ?? 5;
-  const current = payrollPeriod(today, payday);
-  const period = useMemo(() => payrollPeriod(anchor ?? today, payday), [anchor, today, payday]);
+  const current = policyPeriod(today, policy, payday);
+  const period = useMemo(() => policyPeriod(anchor ?? today, policy, payday), [anchor, today, payday, policy]);
+  const estimate = policy && currency === policy.currency && period.start === current.start ? estimatePayroll(policy, period) : null;
   const range = filter && containsDate(period, filter.start) && containsDate(period, filter.end) ? filter : period;
-  const summary = useMemo(() => summarizePayroll(shifts.data?.records ?? [], advances.data?.records ?? [], range),
-    [shifts.data, advances.data, range]);
+  const summary = useMemo(() => summarizePayroll(shifts.data?.records ?? [], advances.data?.records ?? [], range, currency),
+    [shifts.data, advances.data, range, currency]);
   const history = useMemo(() => (shifts.data?.records ?? [])
-    .filter(record => record.endedAt !== null && containsDate(range, workDate(new Date(record.startedAt))))
-    .sort((a, b) => b.startedAt.localeCompare(a.startedAt)), [shifts.data, range]);
+    .filter(record => record.endedAt !== null && (record.payroll?.currency ?? 'UZS') === currency && containsDate(range, workDate(new Date(record.startedAt))))
+    .sort((a, b) => b.startedAt.localeCompare(a.startedAt)), [shifts.data, range, currency]);
   const ready = !!shifts.data && !!advances.data && !!settings.data;
   const failed = !!(shifts.error || advances.error || settings.error);
   const issueCount = (shifts.data?.recovery.length ?? 0) + (advances.data?.recovery.length ?? 0);
@@ -58,7 +71,7 @@ export default function EarningsScreen() {
       await shareReport(format, payrollTable(shifts.data?.records ?? [], advances.data?.records ?? [], range, {
         title: t('earnings'), date: t('date'), start: t('startTime'), end: t('endTime'), rate: t('rate'),
         earned: t('earned'), advances: t('advances'), balance: t('balance'), worked: t('worked'), shifts: t('ledger'), amount: t('amount'), note: t('note'),
-      }, locale));
+      }, locale, currency));
     } catch { setReportError(true); } finally { setExporting(false); }
   }
 
@@ -97,7 +110,7 @@ export default function EarningsScreen() {
                       ? { timeStyle: 'short' } : { dateStyle: 'short', timeStyle: 'short' })}
                 </ThemedText>
               </View>
-              <ThemedText type="smallBold" themeColor="actionText">{money(shiftEarnings(item))}</ThemedText>
+              <ThemedText type="smallBold" themeColor="actionText">{money(summary.earningsByShift.get(item.id) ?? 0n)}</ThemedText>
             </Panel>
           </Pressable>
         )}
@@ -112,6 +125,7 @@ export default function EarningsScreen() {
             </View>
             {filter ? <Badge active label={date(range.start, { dateStyle: 'short' }) + ' – ' + date(range.end, { dateStyle: 'short' })} /> : null}
           </Panel>
+          {!org ? <View style={layout.wrap}>{(['UZS', 'USD', 'EUR'] as const).map(unit => <Button key={unit} label={unit} selected={unit === currency} onPress={() => selectCurrency(unit)} />)}</View> : null}
           <StateCard loading={!ready && !failed} error={failed ? t('workError') : ''} retry={data.refresh} />
           {settings.data?.needsReview || issueCount ? <Badge label={t('recovery')} /> : null}
           {ready ? <>
@@ -121,6 +135,7 @@ export default function EarningsScreen() {
             </Panel>
             <Panel>
               <Stat label={t('earned')} value={money(summary.earnings)} />
+              {estimate !== null ? <Stat label={setupCopy(language)('estimate')} value={money(estimate)} /> : null}
               <Stat label={t('advanceTotal')} value={money(summary.advancesTotal)} />
               <Stat label={t('worked')} value={duration(summary.workedMs)} />
               <Stat label={t('days')} value={String(summary.days)} />
@@ -131,7 +146,7 @@ export default function EarningsScreen() {
                 <Button label={t('daily')} selected={!weekly} onPress={() => setWeekly(false)} />
                 <Button label={t('weekly')} selected={weekly} onPress={() => setWeekly(true)} />
               </View>
-              <IncomeChart range={range} amounts={summary.earningsByDate} weekly={weekly} />
+              <IncomeChart range={range} amounts={summary.earningsByDate} weekly={weekly} currency={currency} />
             </Panel>
             {canUsePaidFeatures(entitlement.data ?? null) ? <Panel>
               <SectionTitle>{t('reports')}</SectionTitle>
@@ -155,7 +170,7 @@ export default function EarningsScreen() {
         <Button tone="primary" label={t('confirm')} onPress={saveFilter} />
         <Button label={t('reset')} onPress={() => { setDraft(undefined); setFilter(undefined); }} />
       </Sheet> : null}
-      {active ? <Sheet title={t('shiftDetails')} onClose={() => setActive(undefined)}><ShiftDetail shift={active} /></Sheet> : null}
+      {active ? <Sheet title={t('shiftDetails')} onClose={() => setActive(undefined)}><ShiftDetail shift={active} earnings={summary.earningsByShift.get(active.id)} /></Sheet> : null}
     </SafeAreaView>
   );
 }
@@ -165,9 +180,10 @@ function Stat({ label, value }: { label: string; value: string }) {
     <ThemedText type="smallBold" style={{ flexShrink: 1, textAlign: 'right' }}>{value}</ThemedText></View>;
 }
 
-function IncomeChart({ range, amounts, weekly }: { range: DateRange; amounts: Map<string, bigint>; weekly: boolean }) {
+function IncomeChart({ range, amounts, weekly, currency }: { range: DateRange; amounts: Map<string, bigint>; weekly: boolean; currency: 'UZS' | 'USD' | 'EUR' }) {
   const theme = useTheme();
-  const { date, money, t } = useI18n();
+  const { date, money: formatMoney, t } = useI18n();
+  const money = (value: bigint) => formatMoney(value, currency);
   const [selected, setSelected] = useState<string>();
   const buckets = useMemo(() => {
     const result: { start: string; end: string; value: bigint }[] = [];

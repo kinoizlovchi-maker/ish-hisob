@@ -5,6 +5,7 @@ import {
 } from 'firebase-admin/firestore';
 import { HttpsError, onCall, type CallableRequest } from 'firebase-functions/v2/https';
 import { effectiveTier } from './entitlements';
+import { anchoredPeriod, isCurrency, payrollAmount, payrollKey, validPayroll } from './payroll';
 import { deletionReceiptId } from './deletion';
 export { getBillingEntitlement } from './entitlements';
 export { createOrganization, inviteEmployee, acceptEmployeeInvite, transferOrganization, readOrganizationPage } from './business';
@@ -81,7 +82,7 @@ export const provisionPersonal = onCall(callableOptions, async (request) => {
       tx.create(settings, { ...meta('settings'), accountId, payday: 5, workplaceId: null, timeZone: ZONE, currency: 'UZS' });
     }
   });
-  return { accountId };
+  return { accountId, adaptivePayrollVersion: 1 };
 });
 
 function idMatchesWorkplace(row: JsonRecord, expected: string) {
@@ -183,7 +184,11 @@ export const mutateWork = onCall(callableOptions, async (request): Promise<Mutat
       values = { lat: finite(op.payload.lat, -90, 90), lon: finite(op.payload.lon, -180, 180),
         accuracy: finite(op.payload.accuracy, 0.01, RADIUS), previousId: settings?.workplaceId ?? null };
     } else if (op.entity === 'advances') {
-      const [periodStart, periodEnd] = payrollPeriod(businessDay(now), settings?.payday ?? 5);
+      if (!personal && (op.payload.startDay !== undefined || (op.payload.currency !== undefined && op.payload.currency !== 'UZS'))) return bad('Organization payroll is managed by the server.');
+      const [periodStart, periodEnd] = personal && op.payload.startDay !== undefined
+        ? anchoredPeriod(businessDay(now), integer(op.payload.startDay, 1, 31)) : payrollPeriod(businessDay(now), settings?.payday ?? 5);
+      const currency = op.payload.currency ?? previous?.currency ?? 'UZS';
+      if (!isCurrency(currency) || (previous && (previous.currency ?? 'UZS') !== currency)) return bad('Invalid advance currency.');
       const oldDate = previous?.date;
       if (previous && (typeof oldDate !== 'string' || oldDate < periodStart || oldDate > periodEnd)) return conflict('pay-period-closed');
       if (op.action === 'remove') {
@@ -204,7 +209,7 @@ export const mutateWork = onCall(callableOptions, async (request): Promise<Mutat
         if (occurredAt && occurredAt.getTime() > now.getTime() + 5_000) return bad('Advance date is in the future.');
         if (typeof op.payload.note !== 'string' || op.payload.note.length > 500) return bad('Invalid note.');
         if (!imported && (typeof ledgerDate !== 'string' || ledgerDate < periodStart || ledgerDate > periodEnd)) return conflict('pay-period-closed');
-        values = { subjectUid: uid, date: ledgerDate, amount: integer(op.payload.amount, 1, Number.MAX_SAFE_INTEGER),
+        values = { subjectUid: uid, date: ledgerDate, currency, amount: integer(op.payload.amount, 1, Number.MAX_SAFE_INTEGER),
           note: op.payload.note, deletedAt: null, approval: 'pending', imported: previous?.imported ?? imported,
           occurredAt: occurredAt ? Timestamp.fromDate(occurredAt) : previous?.occurredAt ?? null };
       }
@@ -216,29 +221,37 @@ export const mutateWork = onCall(callableOptions, async (request): Promise<Mutat
       if (start.getTime() > now.getTime() + 5_000 || (end && (end <= start || end.getTime() > now.getTime() + 5_000))) {
         return bad('Invalid shift interval.');
       }
+      const snapshot = op.payload.payroll;
+      if (snapshot !== undefined && (!personal || !validPayroll(snapshot) || (snapshot.monthly &&
+          (businessDay(start) < snapshot.monthly.start || businessDay(start) > snapshot.monthly.end)))) return bad('Invalid payroll snapshot.');
+      if (previous && payrollKey(previous.payroll) !== payrollKey(snapshot)) return conflict('payroll-changed');
       const imported = op.payload.imported === true;
       if (imported && (!personal || previous || !end || op.payload.hourlyRate !== RATE)) return conflict('import-not-allowed');
       activeLock = root.collection('_activeShifts').doc(uid);
       const active = (await tx.get(activeLock)).data();
       if (!previous) {
-        dayLock = root.collection('_shiftDays').doc(uid + '_' + businessDay(start));
-        if ((await tx.get(dayLock)).exists) return conflict('shift-day-in-use');
+        if (!snapshot) {
+          dayLock = root.collection('_shiftDays').doc(uid + '_' + businessDay(start));
+          if ((await tx.get(dayLock)).exists) return conflict('shift-day-in-use');
+        }
         if (!imported) {
           if (end || active) return conflict('active-shift');
-          const proof = object(op.payload.workplaceSnapshot);
-          const locationId = id(proof.workplaceId);
-          if (settings?.workplaceId !== locationId) return conflict('workplace-changed');
-          const workplace = (await tx.get(root.collection('workplaces').doc(locationId))).data();
-          const sampled = dateTime(proof.sampledAt);
-          const checked = dateTime(proof.checkedAt);
-          if (!workplace || (proof.mocked !== false && proof.mocked !== null) || !idMatchesWorkplace(workplace, locationId) || checked.getTime() > now.getTime() + 5_000 ||
-              Math.abs(checked.getTime() - sampled.getTime()) > 10_000 || businessDay(start) !== businessDay(checked) ||
-              finite(proof.accuracy, 0.01, RADIUS) + finite(proof.distance, 0, RADIUS) > RADIUS) {
-            return bad('Invalid workplace evidence.');
+          if (!snapshot || op.payload.workplaceSnapshot !== null) {
+            const proof = object(op.payload.workplaceSnapshot);
+            const locationId = id(proof.workplaceId);
+            if (settings?.workplaceId !== locationId) return conflict('workplace-changed');
+            const workplace = (await tx.get(root.collection('workplaces').doc(locationId))).data();
+            const sampled = dateTime(proof.sampledAt);
+            const checked = dateTime(proof.checkedAt);
+            if (!workplace || (proof.mocked !== false && proof.mocked !== null) || !idMatchesWorkplace(workplace, locationId) || checked.getTime() > now.getTime() + 5_000 ||
+                Math.abs(checked.getTime() - sampled.getTime()) > 10_000 || businessDay(start) !== businessDay(checked) ||
+                finite(proof.accuracy, 0.01, RADIUS) + finite(proof.distance, 0, RADIUS) > RADIUS) {
+              return bad('Invalid workplace evidence.');
+            }
+            values.workplaceId = locationId;
+            values.workplaceSnapshot = { workplaceId: locationId, radius: RADIUS, sampledAt: sampled.toISOString(),
+              checkedAt: checked.toISOString(), accuracy: proof.accuracy, distance: proof.distance, mocked: proof.mocked };
           }
-          values.workplaceId = locationId;
-          values.workplaceSnapshot = { workplaceId: locationId, radius: RADIUS, sampledAt: sampled.toISOString(),
-            checkedAt: checked.toISOString(), accuracy: proof.accuracy, distance: proof.distance, mocked: proof.mocked };
           activeAction = 'open';
         }
       } else {
@@ -248,15 +261,16 @@ export const mutateWork = onCall(callableOptions, async (request): Promise<Mutat
       const hourlyRate = previous?.hourlyRate ?? RATE;
       if (op.payload.hourlyRate !== hourlyRate) return conflict('rate-changed');
       const workedMs = end ? end.getTime() - start.getTime() : 0;
-      const earnings = end ? (BigInt(workedMs) * BigInt(hourlyRate) + 1_800_000n) / 3_600_000n : null;
+      const earnings = end && snapshot?.method !== 'daily' && snapshot?.method !== 'monthly'
+        ? payrollAmount(snapshot, hourlyRate, workedMs) : null;
       if (earnings !== null && earnings > BigInt(Number.MAX_SAFE_INTEGER)) return bad('Amount exceeds precision.');
       values = { ...values, subjectUid: uid, startedAt: Timestamp.fromDate(start),
         endedAt: end ? Timestamp.fromDate(end) : null, hourlyRate, workedMs, earnings: earnings === null ? null : Number(earnings),
-        approval: 'pending', imported };
+        ...(snapshot ? { payroll: snapshot, currency: snapshot.currency } : {}), approval: 'pending', imported };
     }
 
     const revision = oldRevision + 1;
-    tx.set(ref, { ...values, id: op.id, accountId: root.id, schemaVersion: 1, revision, timeZone: ZONE, currency: 'UZS',
+    tx.set(ref, { currency: previous?.currency ?? 'UZS', ...values, id: op.id, accountId: root.id, schemaVersion: 1, revision, timeZone: ZONE,
       createdAt: previous?.createdAt ?? stamp(), updatedAt: stamp() }, { merge: true });
     if (dayLock) tx.create(dayLock, { id: op.id });
     if (activeLock && activeAction === 'open') tx.create(activeLock, { id: op.id });

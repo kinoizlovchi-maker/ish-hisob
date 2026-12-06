@@ -12,11 +12,11 @@ export function shiftStatus(shifts: readonly Shift[], date: string): ShiftStatus
   return shifts.some((shift) => workDate(Date.parse(shift.startedAt)) === date) ? 'completed' : 'idle';
 }
 
-export function startShift(shifts: readonly Shift[], startedAt: Date, now: Date, hourlyRate = DEFAULT_HOURLY_RATE): Shift {
+export function startShift(shifts: readonly Shift[], startedAt: Date, now: Date, hourlyRate = DEFAULT_HOURLY_RATE, allowMultiple = false): Shift {
   if (!Number.isFinite(startedAt.getTime())) throw new Error('Boshlanish vaqti noto‘g‘ri.');
   if (startedAt > now) throw new Error('Boshlanish vaqti kelajakda bo‘lishi mumkin emas.');
   if (activeShift(shifts)) throw new Error('Avval faol smenani tugating.');
-  if (shiftStatus(shifts, workDate(startedAt)) === 'completed') {
+  if (!allowMultiple && shiftStatus(shifts, workDate(startedAt)) === 'completed') {
     throw new Error('Bu kuni smena allaqachon tugatilgan.');
   }
   if (!Number.isSafeInteger(hourlyRate) || hourlyRate <= 0) throw new Error('Soatlik stavka noto‘g‘ri.');

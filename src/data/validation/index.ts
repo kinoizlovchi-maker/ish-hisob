@@ -1,4 +1,5 @@
-import { isCalendarDate } from '@/core/datetime';
+import { isCurrency, validPayroll } from '../../../functions/src/payroll';
+import { isCalendarDate, workDate } from '@/core/datetime';
 import type { Advance } from '@/types/advance';
 import type { Shift } from '@/types/shift';
 import type { RecordMetadata, RecoveryRecord, SettingsRecord, WorkplaceInput } from '../repositories/contracts';
@@ -49,12 +50,14 @@ function validWorkplaceSnapshot(value: unknown) {
 export function validShift(value: unknown): value is Shift {
   return object(value) && validId(value.id) && iso(value.startedAt) && positiveInteger(value.hourlyRate) &&
     (value.endedAt === null || (iso(value.endedAt) && value.endedAt > value.startedAt)) &&
+    (value.payroll === undefined || (validPayroll(value.payroll) && (value.currency === undefined || value.currency === value.payroll.currency) && (!value.payroll.monthly ||
+      (workDate(Date.parse(value.startedAt)) >= value.payroll.monthly.start && workDate(Date.parse(value.startedAt)) <= value.payroll.monthly.end)))) &&
     (value.workplaceSnapshot === undefined || validWorkplaceSnapshot(value.workplaceSnapshot));
 }
 
 export function validAdvance(value: unknown): value is Advance {
   return object(value) && validId(value.id) && positiveInteger(value.amount) &&
-    typeof value.date === 'string' && isCalendarDate(value.date) &&
+    (value.currency === undefined || isCurrency(value.currency)) && typeof value.date === 'string' && isCalendarDate(value.date) &&
     typeof value.note === 'string' && iso(value.createdAt);
 }
 

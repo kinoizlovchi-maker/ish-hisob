@@ -1,10 +1,12 @@
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
-import { useEffect } from 'react';
+import { BrandSplash } from '@/features/onboarding/splash';
+import { OnboardingGate } from '@/features/onboarding/gate';
+import { useEffect, useState } from 'react';
 import { checkDeletionReceipts } from '@/features/deletion/receipts';
 import { refreshFeatureFlags, reportRuntimeFailure, track } from '@/features/telemetry/runtime';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
-import { AppState, ActivityIndicator, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, AppState, StyleSheet, View } from 'react-native';
 
 import { ThemedText } from '@/components/themed-text';
 import { useTheme } from '@/hooks/use-theme';
@@ -22,6 +24,7 @@ function Routes() {
   const { scheme } = usePreferences();
   const theme = useTheme();
   const { t } = useI18n();
+  const [booted, setBooted] = useState(false);
   useEffect(() => {
     void refreshFeatureFlags();
     track('onboarding');
@@ -40,13 +43,12 @@ function Routes() {
     <ThemeProvider value={scheme === 'dark' ? DarkTheme : DefaultTheme}>
       <View style={[styles.screen, { backgroundColor: theme.background }]} onLayout={() => { void SplashScreen.hideAsync().catch(() => undefined); }}>
         <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
-        {pending ? (
+        {pending ? booted && (
           <View style={styles.pending} accessibilityLiveRegion="polite">
-            <ActivityIndicator color={theme.action} />
-            <ThemedText>{t(auth.mode === 'signing-out' ? 'signingOut' : 'session')}</ThemedText>
+            <ActivityIndicator color={theme.action} /><ThemedText>{t(auth.mode === 'signing-out' ? 'signingOut' : 'session')}</ThemedText>
           </View>
         ) : (
-          <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: theme.background } }}>
+          <OnboardingGate onSettled={setBooted} booted={booted}><Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: theme.background } }}>
             <Stack.Protected guard={auth.mode === 'guest' || auth.mode === 'authenticated'}>
               <Stack.Screen name="(main)" />
               <Stack.Screen name="premium" />
@@ -57,8 +59,9 @@ function Routes() {
             <Stack.Protected guard={auth.mode === 'choose' || auth.mode === 'guest'}>
               <Stack.Screen name="login" />
             </Stack.Protected>
-          </Stack>
+          </Stack></OnboardingGate>
         )}
+        {!booted ? <View style={StyleSheet.absoluteFill}><BrandSplash label={t('session')} /></View> : null}
       </View>
     </ThemeProvider>
   );

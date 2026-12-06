@@ -1,3 +1,4 @@
+import { configuredNativeApp } from '@/services/firebase/native-app.native';
 import { localStorage } from '@/data/storage/asyncStorage';
 import { fallback, type Metric } from './model';
 
@@ -9,6 +10,7 @@ const enabled = () => process.env.EXPO_PUBLIC_DIAGNOSTICS_ENABLED === 'true';
 
 async function apply() {
   if (!enabled()) return;
+  await configuredNativeApp();
   const [analytics, crash] = await Promise.all([
     import('@react-native-firebase/analytics'), import('@react-native-firebase/crashlytics'),
   ]);
@@ -55,6 +57,7 @@ export const getFeatureFlags = () => flags;
 export async function refreshFeatureFlags() {
   if (process.env.EXPO_PUBLIC_REMOTE_CONFIG_ENABLED !== 'true') return flags;
   try {
+    await configuredNativeApp();
     const remote = await import('@react-native-firebase/remote-config');
     const config = remote.getRemoteConfig();
     await remote.fetchAndActivate(config);

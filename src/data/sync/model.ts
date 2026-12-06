@@ -1,3 +1,4 @@
+import { payrollKey } from '../../../functions/src/payroll';
 import type { CloudRow, Entity, MutationResult, Operation, ReadCollection } from '../../../functions/src/protocol';
 
 export type { CloudRow, Entity, MutationResult, Operation, ReadCollection };
@@ -42,8 +43,8 @@ export function comparable(entity: Entity, value: object | null): string | null 
   const row = value as Record<string, unknown> | null;
   if (!row || row.deletedAt) return null;
   switch (entity) {
-    case 'shifts': return JSON.stringify([row.startedAt, row.endedAt, row.hourlyRate]);
-    case 'advances': return JSON.stringify([row.amount, row.note, row.date]);
+    case 'shifts': return JSON.stringify([row.startedAt, row.endedAt, row.hourlyRate, ...(row.payroll ? [payrollKey(row.payroll)] : [])]);
+    case 'advances': return JSON.stringify([row.amount, row.note, row.date, ...(row.currency && row.currency !== 'UZS' ? [row.currency] : [])]);
     case 'settings': return JSON.stringify([row.payday]);
     case 'workplaces': return JSON.stringify([row.id]);
   }

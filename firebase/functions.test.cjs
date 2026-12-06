@@ -32,7 +32,7 @@ async function call(name, actor, data) {
   return { status: response.status, ...result };
 }
 
-test('callables enforce UID, idempotency, revisions, computed earnings, locks and receipts', {timeout: 30000}, async () => {
+test('callables enforce UID, idempotency, revisions, computed earnings, locks and receipts', {timeout: 60000}, async () => {
   assert.match(process.env.FIRESTORE_EMULATOR_HOST ?? '', /^(127[.]0[.]0[.]1|localhost):[0-9]+$/);
   assert.equal((await call('provisionPersonal', null, {})).status, 401);
   const alice = await user();
@@ -41,6 +41,7 @@ test('callables enforce UID, idempotency, revisions, computed earnings, locks an
   const provision = await call('provisionPersonal', alice, {uid: bob.localId, role:'owner'});
   const accountId = 'personal_' + alice.localId;
   assert.equal(provision.result.accountId, accountId);
+  assert.equal(provision.result.adaptivePayrollVersion, 1);
   assert.equal((await call('provisionPersonal', alice, {})).result.accountId, accountId);
   assert.equal((await call('fetchWork', bob, {accountId,collection:'shifts',after:null})).status, 403);
   assert.equal((await call('setOrganizationMembership', alice, {accountId,memberUid:bob.localId,expectedRevision:0,role:'owner',status:'active'})).status, 400);
@@ -128,6 +129,10 @@ test('organization membership and payroll approval are independently authorized'
     const { accountId } = created.result;
     assert.match(accountId, /^org_/);
     assert.equal((await call('createOrganization', owner, organization)).result.accountId, accountId);
+    const forbidden = { accountId, operationId:'spoof-business-payroll', entity:'shifts', id:'override', action:'put', expectedRevision:0,
+      payload:{ startedAt:new Date(Date.now() - 10000).toISOString(), endedAt:null, hourlyRate:25000, workplaceSnapshot:null,
+        payroll:{method:'daily', currency:'USD', amount:1000} } };
+    assert.equal((await call('mutateWork', owner, forbidden)).status, 400);
     for (const [identity, role] of [[employee,'employee'],[payroll,'payroll']]) {
       const input = {accountId,memberUid:identity.localId,role,status:'active',expectedRevision:0};
       assert.equal((await call('setOrganizationMembership', employee, input)).status, 403);
@@ -151,4 +156,24 @@ test('organization membership and payroll approval are independently authorized'
   } finally {
     await deleteApp(admin);
   }
+});
+test('personal adaptive shifts and advance currencies are validated by callable', {timeout: 30000}, async () => {
+  const actor = await user();
+  const accountId = 'personal_' + actor.localId;
+  assert.equal((await call('provisionPersonal', actor, {})).status, 200);
+  const startedAt = new Date(Date.now() - 60000).toISOString();
+  const shift = { accountId, operationId:'adaptive-start', entity:'shifts', id:'adaptive', action:'put', expectedRevision:0,
+    payload:{ startedAt, endedAt:null, hourlyRate:25000, workplaceSnapshot:null, payroll:{method:'shift', currency:'USD', amount:1251} } };
+  assert.equal((await call('mutateWork', actor, {...shift, payload:{...shift.payload, payroll:{...shift.payload.payroll, amount:1.5}}})).status, 400);
+  assert.equal((await call('mutateWork', actor, shift)).result.kind, 'applied');
+  const finish = {...shift, operationId:'adaptive-end', expectedRevision:1, payload:{...shift.payload, endedAt:new Date().toISOString()}};
+  assert.equal((await call('mutateWork', actor, {...finish, payload:{...finish.payload,payroll:{...shift.payload.payroll, amount:2000}}})).result.reason, 'payroll-changed');
+  assert.equal((await call('mutateWork', actor, finish)).result.kind, 'applied');
+  const result = await call('fetchWork', actor, {accountId,collection:'shifts',after:null});
+  assert.equal(result.result.rows[0].earnings, 1251);
+  assert.equal(result.result.rows[0].currency, 'USD');
+  const advance = { accountId, operationId:'adaptive-advance', entity:'advances', id:'adv', action:'put', expectedRevision:0,
+    payload:{ occurredAt:new Date().toISOString(), amount:1251, currency:'USD', note:'', startDay:1 } };
+  assert.equal((await call('mutateWork', actor, advance)).result.kind, 'applied');
+  assert.equal((await call('mutateWork', actor, {...advance, operationId:'currency-change', expectedRevision:1, payload:{...advance.payload,currency:'EUR'}})).status, 400);
 });

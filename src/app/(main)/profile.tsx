@@ -15,6 +15,9 @@ import { checkPosition } from '@/core/shifts/gps';
 import { DEFAULT_HOURLY_RATE } from '@/core/shifts';
 import type { WorkplaceInput, WorkplaceRecord } from '@/data/repositories/contracts';
 import { useScopedWorkData } from '@/data/state/context';
+import { usePayrollEditor, usePersonalPayroll } from '@/features/onboarding/context';
+import { setupCopy } from '@/features/onboarding/copy';
+import { FirebaseDiagnostics } from '@/components/firebase-diagnostics';
 import { newRecordId } from '@/data/storage/ids';
 import { useTheme } from '@/hooks/use-theme';
 import { useWorkplaceLabel } from '@/hooks/use-workplace-label';
@@ -35,6 +38,8 @@ export default function ProfileScreen() {
   const auth = useAuth();
   const user = auth.user;
   const organization = useSelectedOrganization(user);
+  const openPayroll = usePayrollEditor();
+  const personalPayroll = usePersonalPayroll();
   const canManageWorkplace = !organization || ['owner', 'manager'].includes(organization.role);
   const entitlement = useEntitlement().data;
   const { t, date, money, language, error: translateError } = useI18n();
@@ -117,7 +122,8 @@ export default function ProfileScreen() {
   function exportData(source: 'local' | 'cloud') {
     void run(async () => {
       if (source === 'cloud' && (!user || !data.sync)) { setModalError(t('cloudDisabled')); return; }
-      const payload = source === 'cloud' && user ? await exportCloud(user) : await data.exportLocal();
+      const payload = source === 'cloud' && user ? await exportCloud(user) :
+        { ...await data.exportLocal(), ...(!organization && personalPayroll ? { payrollPolicy: personalPayroll } : {}) };
       if (!sameUser()) return;
       await shareExport(t('exportTitle'), payload);
       if (sameUser()) setModal(undefined);
@@ -160,10 +166,11 @@ export default function ProfileScreen() {
             void run(async () => { if (await authSession.linkApple()) setNotice(t('saved')); });
           }} /> : null}
           <Button tone="destructive" label={t('logOut')} disabled={busy} onPress={() => { if (user) selectOrganization(user); void authSession.signOut(); }} />
-        </> : auth.available ? <Button tone="primary" label={t('google')} onPress={() => router.push('/login')} />
+        </> : auth.available && (authSession.googleAvailable() || authSession.appleAvailable()) ? <Button tone="primary" label={t(authSession.googleAvailable() ? 'google' : 'apple')} onPress={() => router.push({ pathname: '/login', params: { intent: 'account' } })} />
           : <ThemedText type="small" themeColor="textSecondary">{t('noFirebase')}</ThemedText>}
-        {auth.error && auth.available ? <StateCard error={language === 'uz' ? auth.error : t('workError')} /> : null}
+        {auth.error ? <StateCard error={language === 'uz' ? auth.error : t('workError')} /> : null}
       </Panel>
+      <FirebaseDiagnostics key={user?.uid ?? 'guest'} />
       <Panel>
         <SectionTitle>{t('workSettings')}</SectionTitle>
         <StateCard loading={workplace.loading || settings.loading} error={workplace.error || settings.error ? t('workError') : ''}
@@ -191,11 +198,14 @@ export default function ProfileScreen() {
         </View>
         <View style={layout.row}>
           <Clock3 size={18} color={theme.accent} />
-          <ThemedText type="small" style={layout.grow}>{t('rate')} · {money(DEFAULT_HOURLY_RATE)} / {t('durationHour')}</ThemedText>
+          <ThemedText type="small" style={layout.grow}>{t('rate')} · {personalPayroll && !organization ? personalPayroll.method === 'variable' ? setupCopy(language)('variable') :
+            money(personalPayroll.amount, personalPayroll.currency) + ' · ' + setupCopy(language)(personalPayroll.method) :
+            money(DEFAULT_HOURLY_RATE) + ' / ' + t('durationHour')}</ThemedText>
         </View>
-        <ThemedText type="small" themeColor="textSecondary">{t('ratePolicy')}</ThemedText>
-        <Button label={t('payday') + ' · ' + (settings.data?.current.payday ?? '—')} disabled={busy || !canManageWorkplace || !settings.data}
-          onPress={() => { setPayday(String(settings.data?.current.payday ?? 5)); open('payday'); }} />
+        {!organization ? <Button label={setupCopy(language)('setup')} onPress={() => openPayroll(data)} /> : null}
+        {!personalPayroll || organization ? <ThemedText type="small" themeColor="textSecondary">{t('ratePolicy')}</ThemedText> : null}
+        {!personalPayroll || organization ? <Button label={t('payday') + ' · ' + (settings.data?.current.payday ?? '—')} disabled={busy || !canManageWorkplace || !settings.data}
+          onPress={() => { setPayday(String(settings.data?.current.payday ?? 5)); open('payday'); }} /> : null}
       </Panel>
       <Panel>
         <SectionTitle>{t('appearance')}</SectionTitle>

@@ -23,17 +23,18 @@ export function createProjection(data: LocalWorkData, local: CloudLocal & WorkRe
           if (!shift || (job.payload.startedAt !== undefined && shift.startedAt !== job.payload.startedAt) ||
               (!isStart && shift.endedAt !== job.payload.endedAt)) return null;
           return { startedAt: shift.startedAt, endedAt: isStart ? null : shift.endedAt, hourlyRate: shift.hourlyRate,
-            workplaceSnapshot: shift.workplaceSnapshot ?? null, imported: job.payload.imported === true };
+            workplaceSnapshot: shift.workplaceSnapshot ?? null, ...(shift.payroll ? { payroll: shift.payroll } : {}), imported: job.payload.imported === true };
         }
         case 'advances': {
           const state = await local.advances.load();
           if (!state) return null;
           const advance = state.records.find(row => row.id === job.id);
-          if (job.action === 'remove') return advance ? null : {};
+          if (job.action === 'remove') return advance ? null : { ...(job.payload.startDay ? { startDay: job.payload.startDay } : {}) };
           if (!advance || advance.amount !== job.payload.amount || advance.note !== job.payload.note ||
               (job.payload.date !== undefined && advance.date !== job.payload.date)) return null;
           const occurredAt = advance.createdAt;
-          return { occurredAt, date: advance.date, amount: advance.amount, note: advance.note, imported: job.payload.imported === true };
+          return { occurredAt, date: advance.date, amount: advance.amount, note: advance.note, ...(advance.currency ? { currency: advance.currency } : {}),
+            ...(job.payload.startDay ? { startDay: job.payload.startDay } : {}), imported: job.payload.imported === true };
         }
         case 'settings': {
           const settings = (await local.settings.load())?.current;
