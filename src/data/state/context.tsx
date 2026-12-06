@@ -7,8 +7,8 @@ import { createScopedWorkData, type WorkData } from './index';
 
 const WorkDataContext = createContext<WorkData | null>(null);
 
-export function WorkDataProvider({ account, children }: PropsWithChildren<{ account: AccountIdentity | null }>) {
-  const [data] = useState(() => createScopedWorkData(account));
+export function WorkDataProvider({ account, organizationId, children }: PropsWithChildren<{ account: AccountIdentity | null; organizationId?: string }>) {
+  const [data] = useState(() => createScopedWorkData(account, organizationId));
   useWorkDataLifecycle(data);
   useEffect(() => authSession.subscribe(() => {
     const user = authSession.getSnapshot().user;

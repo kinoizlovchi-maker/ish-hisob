@@ -24,7 +24,7 @@ export function TestBanner({ hidden }: { hidden?: boolean }) {
   const [library, setLibrary] = useState<Library | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
-  const allowed = __DEV__ && process.env.EXPO_PUBLIC_ADS_TEST_ENABLED === 'true' && getFeatureFlags().ads &&
+  const allowed = __DEV__ && process.env.EXPO_PUBLIC_ADS_TEST_ENABLED === 'true' && getFeatureFlags().ads && !getFeatureFlags().maintenance &&
     !hidden && (auth.mode === 'guest' || (auth.mode === 'authenticated' && entitlement.data?.verified && entitlement.data.tier === 'free'));
 
   useEffect(() => {

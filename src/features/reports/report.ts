@@ -6,7 +6,7 @@ import type { Advance } from '@/types/advance';
 
 export interface ReportLabels {
   title: string; date: string; start: string; end: string; rate: string; earned: string;
-  advances: string; balance: string; worked: string; shifts: string; amount: string; note: string;
+  advances: string; balance: string; worked: string; shifts: string; amount: string; note: string; subject?: string;
 }
 
 type Cell = string | number | bigint;
@@ -17,22 +17,25 @@ export function payrollTable(
 ): Table {
   const result = summarizePayroll(shifts, advances, period);
   const time = new Intl.DateTimeFormat(locale, { dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Tashkent' });
+  const subject = (record: (Shift | Advance) & { subjectUid?: unknown }): string[] =>
+    label.subject ? [typeof record.subjectUid === 'string' ? record.subjectUid : ''] : [];
+  const headings = label.subject ? [label.subject] : [];
   const output: Cell[][] = [
     [label.title], [period.start + ' — ' + period.end],
     [label.worked, (result.workedMs / 3600000).toFixed(2)],
     [label.earned, result.earnings], [label.advances, result.advancesTotal], [label.balance, result.remaining], [],
-    [label.shifts], [label.date, label.start, label.end, label.worked, label.rate, label.earned],
+    [label.shifts], [...headings, label.date, label.start, label.end, label.worked, label.rate, label.earned],
   ];
   for (const shift of shifts) {
     const start = Date.parse(shift.startedAt);
     if (!shift.endedAt || !containsDate(period, workDate(start))) continue;
     const end = Date.parse(shift.endedAt);
-    output.push([workDate(start), time.format(start), time.format(end), ((end - start) / 3600000).toFixed(2),
+    output.push([...subject(shift), workDate(start), time.format(start), time.format(end), ((end - start) / 3600000).toFixed(2),
       shift.hourlyRate, shiftEarnings(shift)]);
   }
-  output.push([], [label.advances], [label.date, label.amount, label.note]);
+  output.push([], [label.advances], [...headings, label.date, label.amount, label.note]);
   for (const advance of advances) {
-    if (containsDate(period, advance.date)) output.push([advance.date, advance.amount, advance.note]);
+    if (containsDate(period, advance.date)) output.push([...subject(advance), advance.date, advance.amount, advance.note]);
   }
   return output;
 }

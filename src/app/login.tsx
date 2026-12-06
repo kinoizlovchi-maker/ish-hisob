@@ -7,6 +7,7 @@ import { ThemedText } from '@/components/themed-text';
 import { Button, Panel, Screen, layout } from '@/components/ui/primitives';
 import { useTheme } from '@/hooks/use-theme';
 import { useI18n } from '@/localization/preferences';
+import { track } from '@/features/telemetry/runtime';
 import { authSession, useAuth } from '@/services/auth';
 
 export default function LoginScreen() {
@@ -15,6 +16,12 @@ export default function LoginScreen() {
   const { t, language } = useI18n();
   const [openGuest, setOpenGuest] = useState(false);
   if (auth.mode === 'authenticated' || (openGuest && auth.mode === 'guest')) return <Redirect href="/" />;
+
+  function signIn(provider: 'google' | 'apple') {
+    void authSession.signIn(provider).then(() => {
+      if (authSession.getSnapshot().mode === 'authenticated') track('login_success');
+    });
+  }
 
   return (
     <Screen>
@@ -25,7 +32,8 @@ export default function LoginScreen() {
         <ThemedText accessibilityRole="header" style={styles.heading}>IshHisob</ThemedText>
         <Panel>
           <Button tone="primary" label={t(auth.busy ? 'signingIn' : 'google')}
-            busy={auth.busy} disabled={!auth.available} onPress={() => void authSession.signIn()} />
+            busy={auth.busy} disabled={!auth.available} onPress={() => signIn('google')} />
+          {authSession.appleAvailable() ? <Button label={t('apple')} disabled={auth.busy} onPress={() => signIn('apple')} /> : null}
           {!auth.available ? <ThemedText type="small" themeColor="textSecondary">{t('noFirebase')}</ThemedText> : null}
           {auth.error && auth.available ? <ThemedText type="small" accessibilityRole="alert" themeColor="danger">
             {language === 'uz' ? auth.error : t('workError')}

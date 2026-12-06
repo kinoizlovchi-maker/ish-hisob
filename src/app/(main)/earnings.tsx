@@ -1,6 +1,11 @@
 import { ChevronLeft, ChevronRight, SlidersHorizontal } from 'lucide-react-native';
 import { useMemo, useState } from 'react';
-import { FlatList, Pressable, StyleSheet, View } from 'react-native';
+import { TestBanner } from '@/features/ads/banner';
+import { useEntitlement } from '@/features/billing/use-entitlement';
+import { canUsePaidFeatures } from '@/features/billing/model';
+import { payrollTable } from '@/features/reports/report';
+import { shareReport } from '@/features/reports/share';
+import { Platform, FlatList, Pressable, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { ShiftDetail } from '@/components/shift-detail';
@@ -17,9 +22,12 @@ import type { Shift } from '@/types/shift';
 
 export default function EarningsScreen() {
   const theme = useTheme();
-  const { t, date, money, duration } = useI18n();
+  const { t, date, money, duration, locale } = useI18n();
   const data = useScopedWorkData();
   const today = useWorkDate();
+  const entitlement = useEntitlement();
+  const [reportError, setReportError] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const shifts = useWorkRecords(data.shifts);
   const advances = useWorkRecords(data.advances);
   const settings = useWorkRecords(data.settings);
@@ -41,6 +49,18 @@ export default function EarningsScreen() {
   const ready = !!shifts.data && !!advances.data && !!settings.data;
   const failed = !!(shifts.error || advances.error || settings.error);
   const issueCount = (shifts.data?.recovery.length ?? 0) + (advances.data?.recovery.length ?? 0);
+
+  async function exportReport(format: 'pdf' | 'xlsx') {
+    if (!ready || exporting || !canUsePaidFeatures(entitlement.data ?? null)) return;
+    setExporting(true);
+    setReportError(false);
+    try {
+      await shareReport(format, payrollTable(shifts.data?.records ?? [], advances.data?.records ?? [], range, {
+        title: t('earnings'), date: t('date'), start: t('startTime'), end: t('endTime'), rate: t('rate'),
+        earned: t('earned'), advances: t('advances'), balance: t('balance'), worked: t('worked'), shifts: t('ledger'), amount: t('amount'), note: t('note'),
+      }, locale));
+    } catch { setReportError(true); } finally { setExporting(false); }
+  }
 
   function move(direction: -1 | 1) {
     setAnchor(direction === -1 ? addCalendarDays(period.start, -1) : addCalendarDays(period.end, 1));
@@ -113,6 +133,16 @@ export default function EarningsScreen() {
               </View>
               <IncomeChart range={range} amounts={summary.earningsByDate} weekly={weekly} />
             </Panel>
+            {canUsePaidFeatures(entitlement.data ?? null) ? <Panel>
+              <SectionTitle>{t('reports')}</SectionTitle>
+              <Stat label={t('averageDay')} value={money(summary.days ? summary.earnings / BigInt(summary.days) : 0n)} />
+              <View style={layout.wrap}>
+                {Platform.OS !== 'web' ? <Button label="PDF" disabled={exporting} onPress={() => void exportReport('pdf')} /> : null}
+                <Button label="XLSX" disabled={exporting} onPress={() => void exportReport('xlsx')} />
+              </View>
+              <StateCard error={reportError ? t('workError') : ''} />
+            </Panel> : null}
+            <TestBanner hidden={!!draft || !!active || exporting} />
             <SectionTitle>{t('ledger')}</SectionTitle>
           </> : null}
         </View>}

@@ -1,3 +1,4 @@
+import { TestBanner } from '@/features/ads/banner';
 import { Pencil, Plus, Trash2, Wallet } from 'lucide-react-native';
 import { useMemo, useRef, useState } from 'react';
 import { Alert, FlatList, StyleSheet, View } from 'react-native';
@@ -30,6 +31,7 @@ export default function AdvancesScreen() {
   const [draft, setDraft] = useState<Draft>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const lock = useRef(false);
   const records = useMemo(() => [...(advances.data?.records ?? [])].sort((a, b) => b.date.localeCompare(a.date) ||
     b.createdAt.localeCompare(a.createdAt)), [advances.data]);
@@ -68,9 +70,11 @@ export default function AdvancesScreen() {
 
   function remove(item: Advance) {
     if (!editAllowed(item) || lock.current) return;
+    setConfirming(true);
     Alert.alert(t('remove'), t('removeAdvance'), [
-      { text: t('cancel'), style: 'cancel' },
+      { text: t('cancel'), style: 'cancel', onPress: () => setConfirming(false) },
       { text: t('remove'), style: 'destructive', onPress: () => {
+        setConfirming(false);
         if (lock.current) return;
         lock.current = true;
         setBusy(true);
@@ -94,6 +98,7 @@ export default function AdvancesScreen() {
           <Button tone="primary" label={t('addAdvance')} icon={<Plus size={18} color="#fff" />}
             disabled={!ready || settings.data?.needsReview || !!settings.error || !!advances.error || busy} onPress={() => open()} />
           {advances.data?.recovery.length || settings.data?.needsReview ? <Badge label={t('recovery')} /> : null}
+          <TestBanner hidden={!!draft || busy || confirming} />
           <SectionTitle>{t('advanceHistory')}</SectionTitle>
         </View>}
         ListEmptyComponent={advances.data ? <StateCard empty={t('emptyAdvances')} /> : undefined}

@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="uz">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>IshHisob — hisobni o‘chirish</title>
+<style>body{font:1rem system-ui,sans-serif;max-width:36rem;margin:3rem auto;padding:1rem;color:#173c30}button,input{font:inherit;padding:.65rem;margin:.25rem 0}label,button{display:block}</style>
+<h1>Hisobni o‘chirish</h1>
+<p>Hisobingizga kiring va so‘rovni berish uchun qayta autentifikatsiyadan o‘ting. Agar tashkilot egasi bo‘lsangiz, avval egalikni topshiring.</p>
+<p>Hisob o‘chirilishi App Store yoki Google Play obunasini bekor qilmaydi.</p>
+<button id="login" disabled>Google bilan kirish</button>
+<button id="apple" hidden disabled>Apple bilan kirish</button>
+<label><input type="checkbox" id="confirm" disabled> Shaxsiy hisobimni o‘chirishni so‘rayman.</label>
+<button id="submit" disabled>So‘rov yuborish</button>
+<p role="status" aria-live="polite" id="status">Bu sahifa hali Firebase loyihasiga ulanmagan.</p>
+<script type="module">
+  import { initializeApp } from 'https://www.gstatic.com/firebasejs/13.3.0/firebase-app.js';
+  import { getAuth, inMemoryPersistence, setPersistence, GoogleAuthProvider, OAuthProvider, signInWithPopup, reauthenticateWithPopup, revokeAccessToken, signOut } from 'https://www.gstatic.com/firebasejs/13.3.0/firebase-auth.js';
+  import { getFunctions, httpsCallable } from 'https://www.gstatic.com/firebasejs/13.3.0/firebase-functions.js';
+  import { initializeAppCheck, ReCaptchaEnterpriseProvider } from 'https://www.gstatic.com/firebasejs/13.3.0/firebase-app-check.js';
+
+  const config = null; // Replace with the registered web application's public Firebase config.
+  const appCheckSiteKey = ''; // Configure when App Check is enforced.
+  const appleConfigured = false; // Enable after configuring the Apple web OAuth flow in Firebase.
+  const login = document.querySelector('#login');
+  const apple = document.querySelector('#apple');
+  const confirm = document.querySelector('#confirm');
+  const submit = document.querySelector('#submit');
+  const status = document.querySelector('#status');
+  if (config) {
+    const app = initializeApp(config);
+    if (appCheckSiteKey) initializeAppCheck(app, { provider: new ReCaptchaEnterpriseProvider(appCheckSiteKey), isTokenAutoRefreshEnabled: true });
+    const auth = getAuth(app);
+    await setPersistence(auth, inMemoryPersistence);
+    const server = getFunctions(app, 'us-central1');
+    const googleProvider = new GoogleAuthProvider();
+    const appleProvider = new OAuthProvider('apple.com');
+    let provider = googleProvider;
+    const lockLogin = locked => { login.disabled = locked; apple.disabled = locked || !appleConfigured; };
+    const prepare = httpsCallable(server, 'prepareAccountDeletion');
+    const request = httpsCallable(server, 'requestAccountDeletion');
+    let challenge = null;
+    let challengeUid = null;
+    apple.hidden = !appleConfigured;
+    lockLogin(false);
+    status.textContent = '';
+    const start = async selectedProvider => {
+      lockLogin(true);
+      submit.disabled = true;
+      confirm.disabled = true;
+      try {
+        await signInWithPopup(auth, selectedProvider);
+        provider = selectedProvider;
+        confirm.checked = false;
+        challenge = null;
+        challengeUid = null;
+        submit.textContent = 'So‘rovni tayyorlash';
+        confirm.disabled = false;
+        status.textContent = 'Hisob tasdiqlandi.';
+      } catch { status.textContent = 'Kirishni yakunlab bo‘lmadi.'; }
+      finally { lockLogin(false); confirm.disabled = !auth.currentUser; submit.disabled = !confirm.checked || !auth.currentUser; }
+    };
+    login.onclick = () => start(googleProvider);
+    apple.onclick = () => start(appleProvider);
+    confirm.onchange = () => { submit.disabled = !confirm.checked || !auth.currentUser; };
+    submit.onclick = async () => {
+      const user = auth.currentUser;
+      if (!user || !confirm.checked) return;
+      submit.disabled = true;
+      confirm.disabled = true;
+      lockLogin(true);
+      try {
+        if (!challenge || challengeUid !== user.uid) {
+          const prepared = await prepare({});
+          await new Promise(resolve => setTimeout(resolve, 1100));
+          if (auth.currentUser?.uid !== user.uid || !prepared.data.challengeId) throw new Error('Session changed');
+          challenge = prepared.data.challengeId;
+          challengeUid = user.uid;
+          submit.textContent = 'Qayta kirish va so‘rov yuborish';
+          status.textContent = 'So‘rov tayyorlandi. Davom etish tugmasini bosing.';
+          return;
+        }
+        const appleLinked = user.providerData.some(entry => entry.providerId === 'apple.com');
+        if (appleLinked && !appleConfigured) throw new Error('Apple revocation unavailable');
+        const reauthenticated = await reauthenticateWithPopup(user, appleLinked ? appleProvider : provider);
+        if (appleLinked) {
+          const accessToken = OAuthProvider.credentialFromResult(reauthenticated)?.accessToken;
+          if (!accessToken) throw new Error('Apple revocation unavailable');
+          await revokeAccessToken(auth, accessToken);
+        }
+        await user.getIdToken(true);
+        if (auth.currentUser?.uid !== user.uid) throw new Error('Session changed');
+        const result = await request({ challengeId: challenge, confirmation: 'DELETE MY ACCOUNT' });
+        if (result.data.status !== 'pending-review') throw new Error('Request not confirmed');
+        status.textContent = 'So‘rov ko‘rib chiqilmoqda. Hisob hali o‘chirilmagan.';
+        confirm.checked = false;
+        challenge = null;
+        challengeUid = null;
+        await signOut(auth).catch(() => undefined);
+      } catch { status.textContent = 'So‘rovni tasdiqlab bo‘lmadi. Yana urinib ko‘ring.'; }
+      finally { lockLogin(false); confirm.disabled = !auth.currentUser; submit.disabled = !confirm.checked || !auth.currentUser; }
+    };
+  }
+</script>

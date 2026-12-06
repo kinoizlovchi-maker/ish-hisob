@@ -26,7 +26,7 @@ async function ensureNotDeleting(tx: Transaction, uid: string) {
   }
 }
 
-async function authorize(tx: Transaction, accountId: string, uid: string, roles: readonly string[]) {
+async function authorize(tx: Transaction, accountId: string, uid: string, roles: readonly string[], requirePlan = true) {
   const account = db().collection('accounts').doc(accountId);
   const [parent, member] = await tx.getAll(account, account.collection('memberships').doc(uid));
   const ownerUid = parent.get('ownerUid');
@@ -36,7 +36,7 @@ async function authorize(tx: Transaction, accountId: string, uid: string, roles:
     throw new HttpsError('permission-denied', 'Organization unavailable.');
   }
   const plan = await tx.get(db().collection('_entitlements').doc(ownerUid));
-  if (effectiveTier(plan.data()) !== 'business') throw new HttpsError('failed-precondition', 'Business subscription required.');
+  if (requirePlan && effectiveTier(plan.data()) !== 'business') throw new HttpsError('failed-precondition', 'Business subscription required.');
   return { account, ownerUid };
 }
 
@@ -130,13 +130,12 @@ export const transferOrganization = onCall(opts, async request => {
   const target = id(input.targetUid);
   if (target === uid || input.confirmation !== 'TRANSFER OWNERSHIP') return bad('Explicit confirmation required.');
   await db().runTransaction(async tx => {
-    const { account } = await authorize(tx, id(input.accountId), uid, ['owner']);
+    const { account } = await authorize(tx, id(input.accountId), uid, ['owner'], false);
     await ensureNotDeleting(tx, target);
     const next = account.collection('memberships').doc(target);
     const old = account.collection('memberships').doc(uid);
-    const [newMember, oldMember, plan, current] = await tx.getAll(next, old, db().collection('_entitlements').doc(target), account);
-    if (newMember.get('status') !== 'active' || newMember.get('uid') !== target ||
-        effectiveTier(plan.data()) !== 'business') throw new HttpsError('failed-precondition', 'Active Business member required.');
+    const [newMember, oldMember, current] = await tx.getAll(next, old, account);
+    if (newMember.get('status') !== 'active' || newMember.get('uid') !== target || newMember.get('accountId') !== account.id) throw new HttpsError('failed-precondition', 'Active organization member required.');
     tx.update(account, { ownerUid: target, revision: (current.get('revision') ?? 1) + 1, updatedAt: stamp() });
     tx.update(old, { role: 'employee', revision: (oldMember.get('revision') ?? 1) + 1, updatedAt: stamp() });
     tx.update(next, { role: 'owner', revision: (newMember.get('revision') ?? 1) + 1, updatedAt: stamp() });

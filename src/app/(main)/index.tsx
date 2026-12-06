@@ -1,3 +1,4 @@
+import { track } from '@/features/telemetry/runtime';
 import { router } from 'expo-router';
 import { CalendarDays, ChevronLeft, ChevronRight, Clock3, MapPin, UserRound } from 'lucide-react-native';
 import { useMemo, useRef, useState } from 'react';
@@ -105,6 +106,7 @@ export default function HomeScreen() {
       } else {
         await data.saveShift({ mode: 'end', id: picker.id, at: selected });
       }
+      track(picker.mode === 'start' ? 'shift_started' : 'shift_completed');
       setPicker(null);
     } catch (error) {
       setFormError(translateError(error));

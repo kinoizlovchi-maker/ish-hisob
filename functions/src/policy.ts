@@ -48,7 +48,7 @@ export function operation(input: unknown): Operation {
   const entity = data.entity;
   if (typeof entity !== 'string' || !entities.some(candidate => candidate === entity)) return bad('Invalid collection.');
   const action = data.action;
-  if (action !== 'put' && action !== 'remove' && action !== 'approve') return bad('Invalid action.');
+  if (action !== 'put' && action !== 'remove' && action !== 'approve' && action !== 'reject') return bad('Invalid action.');
   return {
     operationId: id(data.operationId), accountId: id(data.accountId), entity: entity as Entity,
     id: id(data.id), action, expectedRevision: integer(data.expectedRevision, 0, 1_000_000_000), payload: object(data.payload),

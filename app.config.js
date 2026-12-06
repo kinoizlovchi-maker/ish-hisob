@@ -2,6 +2,18 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 module.exports = ({ config }) => {
+  const phase8Plugins = [];
+  if (process.env.EXPO_PUBLIC_SQLCIPHER_ENABLED === 'true') phase8Plugins.push(['expo-sqlite', { useSQLCipher: true }]);
+  const testAds = process.env.EXPO_PUBLIC_ADS_TEST_ENABLED === 'true';
+  if (testAds || process.env.EXPO_PUBLIC_ADMOB_BUILD_CONFIGURED === 'true') {
+    const androidAppId = testAds ? 'ca-app-pub-3940256099942544~3347511713' : process.env.EXPO_PUBLIC_ADMOB_ANDROID_APP_ID;
+    const iosAppId = testAds ? 'ca-app-pub-3940256099942544~1458002511' : process.env.EXPO_PUBLIC_ADMOB_IOS_APP_ID;
+    if (![androidAppId, iosAppId].every(value => /^ca-app-pub-\d{16}~\d{10}$/.test(value ?? ''))) throw new Error('AdMob application IDs are required.');
+    phase8Plugins.push(['react-native-google-mobile-ads', { androidAppId, iosAppId, delayAppMeasurementInit: true }]);
+  }
+  const telemetry = process.env.EXPO_PUBLIC_DIAGNOSTICS_ENABLED === 'true';
+  const apple = process.env.EXPO_PUBLIC_APPLE_AUTH_ENABLED === 'true';
+  config = { ...config, plugins: [...(config.plugins ?? []), ...phase8Plugins] };
   const enabled = process.env.EXPO_PUBLIC_FIREBASE_ENABLED;
   if (!enabled || enabled === 'false') return config;
   if (enabled !== 'true') throw new Error('EXPO_PUBLIC_FIREBASE_ENABLED must be true or false.');
@@ -48,11 +60,13 @@ module.exports = ({ config }) => {
     ...config,
     extra: { ...config.extra, firebaseGoogle: { webClientId, iosClientId } },
     android: { ...config.android, googleServicesFile: androidPath },
-    ios: { ...config.ios, bundleIdentifier, googleServicesFile: iosPath },
+    ios: { ...config.ios, bundleIdentifier, googleServicesFile: iosPath, ...(apple ? { usesAppleSignIn: true } : {}) },
     plugins: [
       ...(config.plugins ?? []),
       '@react-native-firebase/app',
       '@react-native-firebase/auth',
+      ...(apple ? ['expo-apple-authentication'] : []),
+      ...(telemetry ? ['@react-native-firebase/analytics', '@react-native-firebase/crashlytics'] : []),
       ...(process.env.EXPO_PUBLIC_APP_CHECK_ENABLED === 'true' ? ['@react-native-firebase/app-check'] : []),
       ['@react-native-google-signin/google-signin', { iosDependencyManager: 'spm' }],
       ['expo-build-properties', { ios: { useFrameworks: 'dynamic' } }],

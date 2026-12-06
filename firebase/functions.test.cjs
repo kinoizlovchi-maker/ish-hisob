@@ -37,6 +37,7 @@ test('callables enforce UID, idempotency, revisions, computed earnings, locks an
   assert.equal((await call('provisionPersonal', null, {})).status, 401);
   const alice = await user();
   const bob = await user();
+  assert.equal((await call('provisionPersonal', bob, {})).status, 200);
   const provision = await call('provisionPersonal', alice, {uid: bob.localId, role:'owner'});
   const accountId = 'personal_' + alice.localId;
   assert.equal(provision.result.accountId, accountId);
@@ -79,12 +80,32 @@ test('callables enforce UID, idempotency, revisions, computed earnings, locks an
   assert.equal((await call('requestAccountDeletion', alice, deletion)).status, 400);
   await new Promise(resolve => setTimeout(resolve, 1100));
   const fresh = await reauthenticate(alice);
-  assert.equal((await call('requestAccountDeletion', fresh, deletion)).result.status, 'pending-review');
   const imported = {...advance, operationId:'guest-import', id:'guest-id',
     payload:{...advance.payload, imported:true, date:'2026-01-22'}};
   assert.equal((await call('mutateWork', alice, imported)).result.kind, 'applied');
   const checked = await call('exportPersonalPage', alice, {collection:'advances',after:null});
   assert.equal(checked.result.rows.find(row => row.id === 'guest-id').date, '2026-01-22');
+  const requested = (await call('requestAccountDeletion', fresh, deletion)).result;
+  assert.equal(requested.status, 'pending-review');
+  assert.equal((await call('getDeletionStatus', null, {receipt: requested.receipt})).result.status, 'pending-review');
+  assert.equal((await call('mutateWork', alice, {...imported, operationId:'after-deletion'})).status, 400);
+  const { initializeApp, deleteApp } = adminRequire('firebase-admin/app');
+  const { getFirestore } = adminRequire('firebase-admin/firestore');
+  const { getAuth } = adminRequire('firebase-admin/auth');
+  const app = initializeApp({projectId:'demo-ishhisob'});
+  try {
+    const db = getFirestore(app);
+    const { processDeletion } = require('../functions/lib/deletion');
+    const request = db.collection('_deletionRequests').doc(alice.localId);
+    await processDeletion(request);
+    await processDeletion(request);
+    assert.equal((await call('getDeletionStatus', null, {receipt: requested.receipt})).result.status, 'completed');
+    assert.equal((await db.doc('accounts/' + accountId + '/advances/guest-id').get()).exists, false);
+    assert.equal((await db.doc('accounts/personal_' + bob.localId).get()).exists, true);
+    await assert.rejects(getAuth(app).getUser(alice.localId), {code:'auth/user-not-found'});
+  } finally {
+    await deleteApp(app);
+  }
 });
 
 test('organization membership and payroll approval are independently authorized', {timeout: 30000}, async () => {
@@ -97,10 +118,16 @@ test('organization membership and payroll approval are independently authorized'
     const employee = await user();
     const payroll = await user();
     for (const identity of [owner, employee, payroll]) await call('provisionPersonal', identity, {});
-    const accountId = 'org_review';
-    const root = getFirestore(admin).collection('accounts').doc(accountId);
-    await root.set({kind:'organization',ownerUid:owner.localId});
-    await root.collection('memberships').doc(owner.localId).set({uid:owner.localId,accountId,role:'owner',status:'active',revision:1});
+    const database = getFirestore(admin);
+    const organization = { name: 'Phase 8 emulator', operationId: 'organization-creation' };
+    assert.equal((await call('createOrganization', employee, organization)).status, 400);
+    const { Timestamp } = adminRequire('firebase-admin/firestore');
+    await database.collection('_entitlements').doc(owner.localId).set({ tier: 'business', verifiedAt: Timestamp.now(), expiresAt: Timestamp.fromMillis(Date.now() + 86_400_000) });
+    const created = await call('createOrganization', owner, organization);
+    assert.equal(created.status, 200);
+    const { accountId } = created.result;
+    assert.match(accountId, /^org_/);
+    assert.equal((await call('createOrganization', owner, organization)).result.accountId, accountId);
     for (const [identity, role] of [[employee,'employee'],[payroll,'payroll']]) {
       const input = {accountId,memberUid:identity.localId,role,status:'active',expectedRevision:0};
       assert.equal((await call('setOrganizationMembership', employee, input)).status, 403);
@@ -114,6 +141,8 @@ test('organization membership and payroll approval are independently authorized'
     const approval = {...write,operationId:'approval',action:'approve',expectedRevision:1,payload:{}};
     assert.equal((await call('mutateWork', employee, approval)).status, 403);
     assert.equal((await call('mutateWork', payroll, approval)).result.kind, 'applied');
+    assert.equal((await call('readOrganizationPage', employee, {accountId, collection:'advances', after:null})).status, 403);
+    assert.equal((await call('readOrganizationPage', payroll, {accountId, collection:'advances', after:null})).result.values[0].approval, 'approved');
     assert.equal((await call('mutateWork', employee, {...write,operationId:'attempt-edit',expectedRevision:2})).result.reason, 'approved');
     assert.equal((await call('setOrganizationMembership', owner, {
       accountId,memberUid:employee.localId,status:'revoked',role:'employee',expectedRevision:1,

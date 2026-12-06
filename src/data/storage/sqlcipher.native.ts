@@ -28,22 +28,37 @@ async function open() {
     await db.execAsync("PRAGMA key = \"x'" + key + "'\"");
     const cipher = await db.getFirstAsync<{ cipher_version?: string }>('PRAGMA cipher_version');
     if (!cipher?.cipher_version) throw new Error('SQLCipher unavailable in this build.');
-    await db.execAsync('CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS migration (version INTEGER PRIMARY KEY, count INTEGER NOT NULL);');
+    await db.execAsync('CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS migration (version INTEGER PRIMARY KEY, count INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS legacy_manifest (key TEXT PRIMARY KEY, digest TEXT NOT NULL);');
     if (!await db.getFirstAsync('SELECT count FROM migration WHERE version = 1')) {
       const keys = (await AsyncStorage.getAllKeys()).filter(eligibleStorageKey);
       const entries: Entry[] = (await AsyncStorage.multiGet(keys)).flatMap(([item, value]) =>
         value === null ? [] : [{ key: item, value }]);
+      const manifest = await Promise.all(entries.map(async row => ({ key: row.key,
+        digest: await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, row.value) })));
       // A pre-commit manifest is part of the same encrypted transaction.
-      await db.withExclusiveTransactionAsync(async tx => {
+      await db.withTransactionAsync(async () => {
+        const tx = db;
         const copied = await copyAndVerify(entries,
           async row => { await tx.runAsync('INSERT INTO kv(key, value) VALUES (?, ?)', row.key, row.value); },
           async item => (await tx.getFirstAsync<{ value: string }>('SELECT value FROM kv WHERE key = ?', item))?.value ?? null);
         if (copied !== entries.length) throw new Error('Encrypted record count mismatch.');
+        for (const row of manifest) await tx.runAsync('INSERT INTO legacy_manifest(key, digest) VALUES (?, ?)', row.key, row.digest);
         await tx.runAsync('INSERT INTO migration(version, count) VALUES (1, ?)', copied);
       });
     }
     // From this point the legacy adapter must fail closed if a future build disables SQLCipher.
     await AsyncStorage.setItem(authority, '1');
+    if (process.env.EXPO_PUBLIC_SQLCIPHER_CLEANUP_ENABLED === 'true') {
+      const manifest = await db.getAllAsync<{ key: string; digest: string }>('SELECT key, digest FROM legacy_manifest');
+      for (const row of manifest) {
+        if (!eligibleStorageKey(row.key)) continue;
+        const original = await AsyncStorage.getItem(row.key);
+        if (original !== null && await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, original) === row.digest) {
+          await AsyncStorage.removeItem(row.key);
+        }
+        if (await AsyncStorage.getItem(row.key) === null) await db.runAsync('DELETE FROM legacy_manifest WHERE key = ?', row.key);
+      }
+    }
     return db;
   } catch (error) {
     await db.closeAsync();
@@ -64,6 +79,10 @@ export const encryptedStorage: KeyValue = {
 
 export async function removeEncryptedPrefix(prefix: string) {
   await run(async () => {
-    await (await database()).runAsync('DELETE FROM kv WHERE substr(key, 1, length(?)) = ?', prefix, prefix);
+    const db = await database();
+    await db.withTransactionAsync(async () => {
+      await db.runAsync('DELETE FROM kv WHERE substr(key, 1, length(?)) = ?', prefix, prefix);
+      await db.runAsync('DELETE FROM legacy_manifest WHERE substr(key, 1, length(?)) = ?', prefix, prefix);
+    });
   });
 }

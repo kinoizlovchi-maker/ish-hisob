@@ -4,6 +4,10 @@ import { Clock3, MapPin, ShieldCheck } from 'lucide-react-native';
 import { useRef, useState } from 'react';
 import { Alert, Image, Linking, StyleSheet, View } from 'react-native';
 
+import { useEntitlement } from '@/features/billing/use-entitlement';
+import { canUsePaidFeatures } from '@/features/billing/model';
+import { setDiagnosticConsent } from '@/features/telemetry/runtime';
+import { selectOrganization, useSelectedOrganization } from '@/features/business/scope';
 import { SyncStatus } from '@/components/sync-status';
 import { ThemedText } from '@/components/themed-text';
 import { Badge, Button, Field, PageHeading, Panel, Screen, SectionTitle, Sheet, StateCard, layout } from '@/components/ui/primitives';
@@ -30,6 +34,9 @@ export default function ProfileScreen() {
   const settings = useWorkRecords(data.settings);
   const auth = useAuth();
   const user = auth.user;
+  const organization = useSelectedOrganization(user);
+  const canManageWorkplace = !organization || ['owner', 'manager'].includes(organization.role);
+  const entitlement = useEntitlement().data;
   const { t, date, money, language, error: translateError } = useI18n();
   const preferences = usePreferences();
   const { label, save: saveLabel } = useWorkplaceLabel();
@@ -135,6 +142,8 @@ export default function ProfileScreen() {
       {notice ? <ThemedText accessibilityLiveRegion="polite" type="smallBold" themeColor="actionText">{notice}</ThemedText> : null}
       <Panel>
         <SectionTitle>{t('account')}</SectionTitle>
+        <Button label={t('plans')} onPress={() => router.push('/premium')} />
+        {user ? <Button label={t('business')} onPress={() => router.push('/business')} /> : null}
         <View style={layout.row}>
           {photo ? <Image source={{ uri: photo }} style={styles.avatar} accessibilityLabel={t('photo')} />
             : <View style={[styles.avatar, styles.initial, { backgroundColor: theme.accentSurface }]}><ThemedText themeColor="actionText">
@@ -146,8 +155,11 @@ export default function ProfileScreen() {
         </View>
         {user ? <>
           <ThemedText type="small" themeColor="textSecondary" selectable>UID · {user.uid}</ThemedText>
-          <Button label={t('importGuest')} disabled={busy} onPress={importGuest} />
-          <Button tone="destructive" label={t('logOut')} disabled={busy} onPress={() => void authSession.signOut()} />
+          {!organization ? <Button label={t('importGuest')} disabled={busy} onPress={importGuest} /> : null}
+          {authSession.appleAvailable() ? <Button label={t('linkApple')} disabled={busy} onPress={() => {
+            void run(async () => { if (await authSession.linkApple()) setNotice(t('saved')); });
+          }} /> : null}
+          <Button tone="destructive" label={t('logOut')} disabled={busy} onPress={() => { if (user) selectOrganization(user); void authSession.signOut(); }} />
         </> : auth.available ? <Button tone="primary" label={t('google')} onPress={() => router.push('/login')} />
           : <ThemedText type="small" themeColor="textSecondary">{t('noFirebase')}</ThemedText>}
         {auth.error && auth.available ? <StateCard error={language === 'uz' ? auth.error : t('workError')} /> : null}
@@ -166,12 +178,12 @@ export default function ProfileScreen() {
             </ThemedText> : null}
           </View>
         </View>
-        <Button label={t('edit') + ' · ' + t('workPlace')} disabled={busy || !workplace.data?.available}
+        <Button label={t('edit') + ' · ' + t('workPlace')} disabled={busy || !canManageWorkplace || !workplace.data?.available}
           onPress={() => { setDraft(label); open('label'); }} />
         <View style={layout.section}>
           <ThemedText type="smallBold">{t('gpsSettings')}</ThemedText>
           <ThemedText type="small" themeColor="textSecondary">{t('gpsPolicy')}</ThemedText>
-          <Button label={t('setLocation')} disabled={busy || !workplace.data?.available} onPress={updateLocation} />
+          <Button label={t('setLocation')} disabled={busy || !canManageWorkplace || !workplace.data?.available} onPress={updateLocation} />
           <Button label={t('gpsDevice')} onPress={() => void run(async () => { await Linking.openSettings(); })} />
           <Button label={t('history')} disabled={busy || !workplace.data?.available} onPress={() => {
             void run(async () => { setHistory(await data.workplaceHistory()); setHistoryLimit(15); open('history'); });
@@ -182,7 +194,7 @@ export default function ProfileScreen() {
           <ThemedText type="small" style={layout.grow}>{t('rate')} · {money(DEFAULT_HOURLY_RATE)} / {t('durationHour')}</ThemedText>
         </View>
         <ThemedText type="small" themeColor="textSecondary">{t('ratePolicy')}</ThemedText>
-        <Button label={t('payday') + ' · ' + (settings.data?.current.payday ?? '—')} disabled={busy || !settings.data}
+        <Button label={t('payday') + ' · ' + (settings.data?.current.payday ?? '—')} disabled={busy || !canManageWorkplace || !settings.data}
           onPress={() => { setPayday(String(settings.data?.current.payday ?? 5)); open('payday'); }} />
       </Panel>
       <Panel>
@@ -198,6 +210,11 @@ export default function ProfileScreen() {
       <Panel>
         <View style={layout.row}><ShieldCheck size={20} color={theme.accent} /><SectionTitle>{t('security')}</SectionTitle></View>
         <SyncStatus sync={data.sync} />
+        {process.env.EXPO_PUBLIC_DIAGNOSTICS_ENABLED === 'true' ? <View style={layout.section}>
+          <ThemedText type="smallBold">{t('diagnostics')}</ThemedText>
+          <Button label={t('diagnosticsOn')} disabled={busy} onPress={() => void run(async () => { await setDiagnosticConsent(true); setNotice(t('saved')); })} />
+          <Button label={t('diagnosticsOff')} disabled={busy} onPress={() => void run(async () => { await setDiagnosticConsent(false); setNotice(t('saved')); })} />
+        </View> : null}
         <Button label={t('export')} onPress={() => open('export')} disabled={busy} />
         {user ? <Button tone="destructive" label={t('deletion')} disabled={busy} onPress={() => open('deletion')} /> : null}
         {deletionPending ? <Badge label={t('pendingReview')} /> : null}
@@ -228,6 +245,9 @@ export default function ProfileScreen() {
           {history.slice(0, historyLimit).map(row => <Panel key={row.id}>
             <ThemedText type="smallBold">{date(row.updatedAt, { dateStyle: 'medium', timeStyle: 'short' })}</ThemedText>
             <ThemedText type="small" themeColor="textSecondary">{row.lat.toFixed(5)}, {row.lon.toFixed(5)} · ±{row.accuracy.toFixed(1)} m</ThemedText>
+            {row.id !== current?.id && (organization ? canManageWorkplace : canUsePaidFeatures(entitlement ?? null)) ? <Button label={t('selectWorkplace')} disabled={busy} onPress={() => {
+              void run(async () => { await data.saveWorkplace(newRecordId(), row); setNotice(t('workplaceSelected')); setModal(undefined); }, true);
+            }} /> : null}
           </Panel>)}
           {history.length > historyLimit ? <Button label={t('more')} onPress={() => setHistoryLimit(value => value + 15)} /> : null}
         </> : modal === 'export' ? <>
@@ -237,6 +257,7 @@ export default function ProfileScreen() {
             <ThemedText type="small" themeColor="textSecondary">{t('cloudDisabled')}</ThemedText>}
         </> : <>
           <ThemedText type="small">{t('deletionConfirm')}</ThemedText>
+          <ThemedText type="small" themeColor="textSecondary">{t('billingSeparate')}</ThemedText>
           {data.sync && !deletionPending ? <Button tone="destructive" label={t('confirm')} busy={busy} onPress={deleteAccount} /> :
             <ThemedText type="small" themeColor="textSecondary">{t(deletionPending ? 'pendingReview' : 'cloudDisabled')}</ThemedText>}
         </>}

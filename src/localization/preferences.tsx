@@ -61,7 +61,7 @@ export function useI18n() {
       return new Intl.DateTimeFormat(locale, { ...options, timeZone: 'Asia/Tashkent' }).format(time);
     }
     return {
-      language, t, date, money: (value: number | bigint) => money.format(value),
+      language, locale, t, date, money: (value: number | bigint) => money.format(value),
       duration: (ms: number) => {
         const minutes = Math.floor(Math.max(0, ms) / 60_000);
         return Math.floor(minutes / 60) + ' ' + t('durationHour') + ' ' + minutes % 60 + ' ' + t('durationMinute');

@@ -34,7 +34,9 @@ export function track(event: Metric) {
   void initialize().then(async () => {
     if (!consent) return;
     const analytics = await import('@react-native-firebase/analytics');
+    if (event === 'onboarding' && await localStorage.get('ishhisob:onboarding-logged:v1')) return;
     await analytics.logEvent(analytics.getAnalytics(), event);
+    if (event === 'onboarding') await localStorage.set('ishhisob:onboarding-logged:v1', 'yes');
   }).catch(() => undefined);
 }
 

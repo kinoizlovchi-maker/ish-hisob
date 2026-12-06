@@ -4,6 +4,11 @@ import {
   FieldPath, FieldValue, Timestamp, getFirestore, type DocumentReference, type Transaction,
 } from 'firebase-admin/firestore';
 import { HttpsError, onCall, type CallableRequest } from 'firebase-functions/v2/https';
+import { effectiveTier } from './entitlements';
+import { deletionReceiptId } from './deletion';
+export { getBillingEntitlement } from './entitlements';
+export { createOrganization, inviteEmployee, acceptEmployeeInvite, transferOrganization, readOrganizationPage } from './business';
+export { getDeletionStatus, accountDeletionWorker } from './deletion';
 import { bad, businessDay, dateTime, finite, id, integer, object, operation, payrollPeriod, RADIUS, RATE, ZONE } from './policy';
 import { entities, type JsonRecord, type MutationResult, type ReadCollection } from './protocol';
 
@@ -57,6 +62,7 @@ export const provisionPersonal = onCall(callableOptions, async (request) => {
   const root = db.collection('accounts').doc(accountId);
   const settings = root.collection('settings').doc('settings');
   await db.runTransaction(async tx => {
+    if ((await tx.get(db.collection('_deletionRequests').doc(uid))).exists) throw new HttpsError('failed-precondition', 'Deletion requested.');
     const [savedUser, savedAccount, savedSettings] = await tx.getAll(profile, root, settings);
     if (savedAccount.exists && (savedAccount.get('ownerUid') !== uid || savedAccount.get('kind') !== 'personal')) {
       throw new HttpsError('permission-denied', 'Account unavailable.');
@@ -100,6 +106,8 @@ export const setOrganizationMembership = onCall(callableOptions, async (request)
   return db.runTransaction(async tx => {
     const { root, personal, role: actorRole } = await access(tx, accountId, id(actor.uid));
     if (personal || actorRole !== 'owner' || target === actor.uid) throw new HttpsError('permission-denied', 'Owner required.');
+    const [plan, deletion] = await tx.getAll(db.collection('_entitlements').doc(actor.uid), db.collection('_deletionRequests').doc(target));
+    if (effectiveTier(plan.data()) !== 'business' || (deletion.exists && status === 'active')) throw new HttpsError('failed-precondition', 'Membership unavailable.');
     const ref = root.collection('memberships').doc(target);
     const previous = (await tx.get(ref)).data();
     if (status === 'active' && !(await tx.get(db.collection('users').doc(target))).exists) {
@@ -123,6 +131,7 @@ export const mutateWork = onCall(callableOptions, async (request): Promise<Mutat
   const fingerprint = digest(JSON.stringify(canonical(op)));
 
   return db.runTransaction(async tx => {
+    if ((await tx.get(db.collection('_deletionRequests').doc(uid))).exists) throw new HttpsError('failed-precondition', 'Deletion requested.');
     const { root, personal, role } = await access(tx, op.accountId, uid);
     const receipt = root.collection('_operations').doc(receiptId);
     const recorded = (await tx.get(receipt)).data();
@@ -136,10 +145,13 @@ export const mutateWork = onCall(callableOptions, async (request): Promise<Mutat
     const oldRevision = previous?.revision ?? 0;
     const conflict = (reason: string): MutationResult => ({ kind: 'conflict', revision: oldRevision, reason });
     const financial = op.entity === 'shifts' || op.entity === 'advances';
-    if (op.action === 'approve') {
+    if (op.action === 'approve' || op.action === 'reject') {
       if (personal || !financial || !['owner', 'payroll'].includes(role)) {
         throw new HttpsError('permission-denied', 'Payroll approval required.');
       }
+      const ownerUid = id((await tx.get(root)).get('ownerUid'));
+      const plan = await tx.get(db.collection('_entitlements').doc(ownerUid));
+      if (effectiveTier(plan.data()) !== 'business') throw new HttpsError('failed-precondition', 'Business subscription required.');
     } else if (financial && previous && previous.subjectUid !== uid) {
       throw new HttpsError('permission-denied', 'Record owner required.');
     }
@@ -147,6 +159,7 @@ export const mutateWork = onCall(callableOptions, async (request): Promise<Mutat
     if (oldRevision !== op.expectedRevision) return conflict('revision');
     if (previous?.deletedAt) return conflict('deleted');
     if (previous?.approval === 'approved') return conflict('approved');
+    if (previous?.approval === 'rejected') return conflict('rejected');
 
     const now = new Date();
     const settingsRef = root.collection('settings').doc('settings');
@@ -156,9 +169,10 @@ export const mutateWork = onCall(callableOptions, async (request): Promise<Mutat
     let activeAction: 'open' | 'close' | undefined;
     let dayLock: DocumentReference | undefined;
 
-    if (op.action === 'approve') {
+    if (op.action === 'approve' || op.action === 'reject') {
       if (!previous || (op.entity === 'shifts' && !previous.endedAt)) return conflict('not-ready');
-      values = { approval: 'approved', approvedBy: uid, approvedAt: stamp() };
+      values = op.action === 'approve' ? { approval: 'approved', approvedBy: uid, approvedAt: stamp() }
+        : { approval: 'rejected', rejectedBy: uid, rejectedAt: stamp() };
     } else if (op.entity === 'settings') {
       if (op.action !== 'put' || op.id !== 'settings') return bad('Invalid settings operation.');
       values = { payday: integer(op.payload.payday, 1, 31), workplaceId: settings?.workplaceId ?? null };
@@ -311,7 +325,7 @@ export const listMyAccounts = onCall(callableOptions, async request => {
           doc.id !== uid || member.accountId !== parent.id || !roles.includes(member.role)) continue;
       const root = (await tx.get(parent)).data();
       if (root?.kind !== 'organization' || (member.role === 'owner' && root.ownerUid !== uid)) continue;
-      verified.push({ id: parent.id, role: member.role, timeZone: root.timeZone, currency: root.currency });
+      verified.push({ id: parent.id, name: root.name ?? parent.id, role: member.role, timeZone: root.timeZone, currency: root.currency });
     }
     const personal = (await tx.get(db.collection('accounts').doc('personal_' + uid))).data();
     return {
@@ -327,9 +341,19 @@ export const exportPersonalPage = onCall(callableOptions, request => fetchPage(r
 
 export const prepareAccountDeletion = onCall(callableOptions, async request => {
   const uid = id(signer(request).uid);
-  const challengeId = db.collection('_deletionChallenges').doc().id;
-  await db.collection('_deletionChallenges').doc(uid).set({ ...meta(uid), challengeId });
-  return { challengeId };
+  const ref = db.collection('_deletionRequests').doc(uid);
+  const challenge = db.collection('_deletionChallenges').doc(uid);
+  return db.runTransaction(async tx => {
+    const [existing, issued] = await tx.getAll(ref, challenge);
+    const issuedAt = issued.get('createdAt');
+    if (existing.exists) return { challengeId: id(existing.get('challengeId')) };
+    if (issuedAt instanceof Timestamp && Date.now() - issuedAt.toMillis() < 240_000) {
+      return { challengeId: id(issued.get('challengeId')) };
+    }
+    const challengeId = db.collection('_deletionChallenges').doc().id;
+    tx.set(challenge, { ...meta(uid), challengeId });
+    return { challengeId };
+  });
 });
 
 export const requestAccountDeletion = onCall(callableOptions, async (request) => {
@@ -353,8 +377,10 @@ export const requestAccountDeletion = onCall(callableOptions, async (request) =>
         !(issuedAt instanceof Timestamp) || authTime <= issuedAt.seconds || Date.now() - issuedAt.toMillis() > 300_000) {
       throw new HttpsError('failed-precondition', 'Reauthenticate after requesting an account deletion challenge.');
     }
-    if (!existing.exists) tx.create(ref, { ...meta(uid), uid, challengeId, status: 'pending-review' });
+    if (existing.exists) throw new HttpsError('already-exists', 'Deletion request already exists.');
+    tx.create(ref, { ...meta(uid), uid, challengeId, status: 'pending-review' });
+    tx.create(db.collection('_deletionReceipts').doc(deletionReceiptId(challengeId)), { status: 'pending-review', createdAt: stamp(), updatedAt: stamp() });
     tx.delete(challenge);
   });
-  return { status: 'pending-review' };
+  return { status: 'pending-review', receipt: challengeId };
 });

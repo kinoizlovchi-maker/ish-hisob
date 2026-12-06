@@ -3,6 +3,7 @@ import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import { getSecureStorage } from '@/data/storage/secureStorage';
 import { accountStoragePrefix } from '@/data/storage/scoped';
 import { createResource } from '@/data/state/resource';
+import { useOrganizationScope } from '@/features/business/scope';
 import { useAuth } from '@/services/auth';
 
 interface Label {
@@ -35,7 +36,8 @@ function makeResource(key: string) {
 
 export function useWorkplaceLabel() {
   const { user } = useAuth();
-  const key = (user ? accountStoragePrefix(user) : '') + 'ishhisob.workplace.label';
+  const organization = useOrganizationScope(user);
+  const key = (user ? accountStoragePrefix(user) + (organization ? organization + '.' : '') : '') + 'ishhisob.workplace.label';
   const resource = useMemo(() => {
     const previous = labels.get(key);
     if (previous) return previous;

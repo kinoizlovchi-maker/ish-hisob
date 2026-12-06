@@ -1,3 +1,4 @@
+import { saveDeletionReceipt } from '@/features/deletion/receipts';
 import { authSession } from '@/services/auth';
 import type { AccountIdentity } from '@/data/storage/scoped';
 import type { CloudRow, ReadCollection } from '@/data/sync/model';
@@ -45,7 +46,10 @@ export async function requestDeletionWithReauthentication(account: AccountIdenti
   // The server requires an auth_time strictly later than the challenge's second.
   await new Promise(resolve => setTimeout(resolve, 1100));
   ensureUser(account);
-  if (!await authSession.reauthenticate()) return 'cancelled' as const;
+  if (!await authSession.reauthenticate(true)) return 'cancelled' as const;
+  ensureUser(account);
+  // Stage the receipt first so a timeout or process termination cannot lose the cleanup token.
+  await saveDeletionReceipt(account, challengeId);
   ensureUser(account);
   const result = await client.requestDeletion(challengeId);
   ensureUser(account);

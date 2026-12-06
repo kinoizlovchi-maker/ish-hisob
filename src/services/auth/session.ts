@@ -11,7 +11,9 @@ export interface AuthPort {
   current(): AuthUser | null;
   signIn(): Promise<AuthUser | null>;
   signOut(): Promise<void | string>;
-  reauthenticate?(): Promise<boolean>;
+  reauthenticate?(deletion?: boolean): Promise<boolean>;
+  signInApple?(): Promise<AuthUser | null>;
+  linkApple?(): Promise<AuthUser | null>;
 }
 
 export interface AuthState {
@@ -101,14 +103,14 @@ export function createAuthSession(open: () => Promise<AuthPort | null>) {
     return boot;
   }
 
-  async function signIn() {
+  async function signIn(provider: 'google' | 'apple' = 'google') {
     if (!port || operation || (state.mode !== 'guest' && state.mode !== 'choose')) return;
     operation = 'login';
     publish({ ...state, busy: true, error: '' });
     let error = '';
     let authenticated: AuthUser | null = null;
     try {
-      authenticated = await port.signIn();
+      authenticated = provider === 'apple' ? await port.signInApple?.() ?? null : await port.signIn();
     } catch (cause) {
       error = message(cause);
     } finally {
@@ -118,11 +120,11 @@ export function createAuthSession(open: () => Promise<AuthPort | null>) {
     }
   }
 
-  async function reauthenticate() {
+  async function reauthenticate(deletion = false) {
     const adapter = port;
     const user = state.user;
     if (!adapter?.reauthenticate || state.mode !== 'authenticated' || !user || operation) return false;
-    const verified = await adapter.reauthenticate();
+    const verified = await adapter.reauthenticate(deletion);
     const current = readCurrent();
     return verified && state.mode === 'authenticated' && current?.uid === user.uid && current.projectId === user.projectId;
   }
@@ -155,6 +157,13 @@ export function createAuthSession(open: () => Promise<AuthPort | null>) {
 
   return {
     initialize, signIn, signOut, continueAsGuest, reauthenticate,
+    appleAvailable: () => !!port?.signInApple,
+    async linkApple() {
+      const current = state.user;
+      if (!current || !port?.linkApple || operation) return false;
+      const linked = await port.linkApple();
+      return linked?.uid === current.uid && state.user?.uid === current.uid;
+    },
     getSnapshot: () => state,
     subscribe(listener: () => void) {
       listeners.add(listener);

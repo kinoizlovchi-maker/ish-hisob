@@ -1,14 +1,11 @@
-// Keep React Native Firebase out of local-only native builds.
 const firebaseEnabled = process.env.EXPO_PUBLIC_FIREBASE_ENABLED === 'true';
+const diagnostics = firebaseEnabled && process.env.EXPO_PUBLIC_DIAGNOSTICS_ENABLED === 'true';
 const disabled = { platforms: { android: null, ios: null } };
-
-module.exports = firebaseEnabled ? {} : {
-  dependencies: {
-    '@react-native-firebase/app': disabled,
-    '@react-native-firebase/firestore': disabled,
-    '@react-native-firebase/auth': disabled,
-    '@react-native-firebase/functions': disabled,
-    '@react-native-firebase/app-check': disabled,
-    '@react-native-google-signin/google-signin': disabled,
-  },
-};
+const names = [];
+if (!firebaseEnabled) names.push('@react-native-firebase/app','@react-native-firebase/auth','@react-native-firebase/firestore',
+  '@react-native-firebase/functions','@react-native-firebase/app-check','@react-native-google-signin/google-signin');
+if (!diagnostics) names.push('@react-native-firebase/analytics','@react-native-firebase/crashlytics');
+if (!firebaseEnabled || process.env.EXPO_PUBLIC_REMOTE_CONFIG_ENABLED !== 'true') names.push('@react-native-firebase/remote-config');
+if (process.env.EXPO_PUBLIC_ADS_TEST_ENABLED !== 'true' && process.env.EXPO_PUBLIC_ADMOB_BUILD_CONFIGURED !== 'true') names.push('react-native-google-mobile-ads');
+if (process.env.EXPO_PUBLIC_BILLING_TEST_ENABLED !== 'true') names.push('react-native-purchases');
+module.exports = { dependencies: Object.fromEntries(names.map(name => [name, disabled])) };

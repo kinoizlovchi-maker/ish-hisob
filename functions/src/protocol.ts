@@ -8,7 +8,7 @@ export interface Operation {
   accountId: string;
   entity: Entity;
   id: string;
-  action: 'put' | 'remove' | 'approve';
+  action: 'put' | 'remove' | 'approve' | 'reject';
   expectedRevision: number;
   payload: JsonRecord;
 }

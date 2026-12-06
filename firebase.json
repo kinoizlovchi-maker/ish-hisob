@@ -1,14 +1,22 @@
 {
-  "functions": { "source": "functions", "runtime": "nodejs22" },
+  "functions": {
+    "source": "functions",
+    "runtime": "nodejs22"
+  },
   "firestore": {
     "rules": "firebase/firestore.rules",
     "indexes": "firebase/firestore.indexes.json"
   },
   "emulators": {
-    "functions": { "host": "127.0.0.1", "port": 5001 },
-    "auth": { "host": "127.0.0.1", "port": 9099 },
-    "functions": { "source": "functions", "runtime": "nodejs22" },
-  "firestore": {
+    "functions": {
+      "source": "functions",
+      "runtime": "nodejs22"
+    },
+    "auth": {
+      "host": "127.0.0.1",
+      "port": 9099
+    },
+    "firestore": {
       "host": "127.0.0.1",
       "port": 8080
     },
@@ -16,5 +24,10 @@
       "enabled": false
     },
     "singleProjectMode": true
+  },
+  "react-native": {
+    "analytics_auto_collection_enabled": false,
+    "crashlytics_auto_collection_enabled": false,
+    "crashlytics_debug_enabled": false
   }
 }

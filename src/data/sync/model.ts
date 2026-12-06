@@ -21,7 +21,7 @@ export interface RemotePage {
 export interface SyncTransport {
   exportPersonal?(collection: ReadCollection, after: string | null): Promise<RemotePage>;
   prepareDeletion?(): Promise<{ challengeId: string }>;
-  requestDeletion?(challengeId: string): Promise<{ status: string }>;
+  requestDeletion?(challengeId: string): Promise<{ status: string; receipt?: string }>;
   provision(): Promise<void>;
   mutate(op: Operation): Promise<MutationResult>;
   listAccounts?(after: string | null): Promise<{ personal: string | null; organizations: Record<string, unknown>[]; next: string | null }>;

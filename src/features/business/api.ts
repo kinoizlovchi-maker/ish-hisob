@@ -8,7 +8,7 @@ export interface Organization { id: string; role: string; name?: string }
 export type Collection = 'memberships' | 'workplaces' | 'shifts' | 'advances' | 'settings' | 'auditLogs';
 
 export async function openBusiness(user: AccountIdentity) {
-  if (process.env.EXPO_PUBLIC_BUSINESS_ENABLED !== 'true') return null;
+  if (process.env.EXPO_PUBLIC_BUSINESS_ENABLED !== 'true' || process.env.EXPO_PUBLIC_CLOUD_SYNC_ENABLED !== 'true') return null;
   const flags = await refreshFeatureFlags();
   if (!flags.business || flags.maintenance) return null;
   return openAccountCaller(user);
