@@ -13,8 +13,8 @@ export default function PremiumScreen() {
   const { t, date } = useI18n();
   const auth = useAuth();
   const entitlement = useEntitlement();
-  const [store, setStore] = useState<Store | null>(null);
-  const [offers, setOffers] = useState<readonly Offer[]>([]);
+  const [catalog, setCatalog] = useState<{ id: string; store: Store; offers: readonly Offer[] }>();
+  const [catalogAttempt, retryCatalog] = useState(0);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
@@ -31,15 +31,20 @@ export default function PremiumScreen() {
       if (!active) return;
       setLoading(true);
       setError(false);
+      setCatalog(undefined);
       const flags = await refreshFeatureFlags();
       if (!flags.premium || flags.maintenance) return;
       const adapter = await openTestStore(current.appUserId);
       const listing = await adapter?.offers() ?? [];
-      if (active) { setStore(adapter); setOffers(listing.filter(offer => offer.tier !== 'business' || flags.business)); }
+      if (active && adapter) setCatalog({ id: current.appUserId, store: adapter,
+        offers: listing.filter(offer => offer.tier !== 'business' || flags.business) });
     }).catch(() => { if (active) setError(true); }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [current?.verificationAvailable, current?.appUserId, user]);
+  }, [current?.verificationAvailable, current?.appUserId, user, catalogAttempt]);
 
+  const activeCatalog = catalog?.id === current?.appUserId ? catalog : undefined;
+  const store = activeCatalog?.store;
+  const offers = activeCatalog?.offers ?? [];
   const eligible = !!user && !!current?.verificationAvailable && !!store && !loading;
   async function act(action: 'restore' | 'manage' | Offer) {
     if (!eligible || !store || lock.current || authSession.getSnapshot().user?.uid !== user?.uid) return;
@@ -69,7 +74,10 @@ export default function PremiumScreen() {
       {current?.expired ? <ThemedText type="small" themeColor="textSecondary">{t('purchaseExpired')}</ThemedText> : null}
       {current?.expiresAt ? <ThemedText type="small" themeColor="textSecondary">{date(current.expiresAt)}</ThemedText> : null}
       <StateCard loading={loading && !error} error={error || entitlement.error ? t('workError') : ''}
-        retry={() => { setError(false); return entitlement.verify?.() ?? entitlement.refresh(); }} />
+        retry={() => {
+          retryCatalog(attempt => attempt + 1);
+          return (entitlement.verify?.() ?? entitlement.refresh()).catch(() => setError(true));
+        }} />
       {(['free','premium','business'] as const).map(tier => (
         <Panel key={tier}>
           <SectionTitle>{t(tier)}</SectionTitle>

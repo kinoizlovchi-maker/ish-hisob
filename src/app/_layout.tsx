@@ -75,7 +75,7 @@ export function ErrorBoundary({ retry }: { retry: () => void }) {
 function ErrorNotice({ retry }: { retry: () => void }) {
   const { t } = useI18n();
   return <View style={styles.pending}><ThemedText accessibilityRole="alert" onPress={retry}>
-    {t('workError')} · {t('retry')}
+    {t('workError')} · RT_RENDER · {t('retry')}
   </ThemedText></View>;
 }
 

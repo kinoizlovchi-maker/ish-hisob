@@ -8,6 +8,7 @@ import { CalendarDays, ChevronLeft, ChevronRight, Clock3, MapPin, UserRound } fr
 import { useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 
+import { BrandMark } from '@/components/brand-mark';
 import { ShiftDetail } from '@/components/shift-detail';
 import { ShiftRecovery } from '@/components/shift-recovery';
 import { ShiftTimer } from '@/components/shift-timer';
@@ -137,7 +138,7 @@ export default function HomeScreen() {
 
   return (
     <Screen>
-      <PageHeading title="IshHisob" caption={t('hello') + ', ' + (policy?.name || auth.user?.displayName || t('guest'))}
+      <PageHeading leading={<BrandMark />} title="IshHisob" caption={t('hello') + ', ' + (policy?.name || auth.user?.displayName || t('guest'))}
         action={<IconButton label={t('profile')} onPress={() => router.navigate('/profile')}><UserRound size={19} color={theme.accent} /></IconButton>} />
       <View style={layout.between}>
         <ThemedText type="small" themeColor="textSecondary" style={layout.grow}>{date(today, { dateStyle: 'full' })}</ThemedText>

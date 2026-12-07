@@ -1,4 +1,3 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { firebaseConfig } from '@/config/firebase';
 import { accountStoragePrefix, type AccountIdentity } from '@/data/storage/scoped';
 import { serialQueue } from '@/data/storage/keyValue';
@@ -31,6 +30,7 @@ export function checkDeletionReceipts() {
     if (!list.length) return;
     const call = await openNativeCaller(config.projectId);
     if (!call) return;
+    const { default: AsyncStorage } = await import('@react-native-async-storage/async-storage');
     const current = authSession.getSnapshot().user;
     const keep: Entry[] = [];
     for (const entry of list) {

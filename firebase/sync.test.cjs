@@ -57,6 +57,21 @@ function client(overrides = {}) {
     read: async () => ({rows: [], next: null, profile: null, account: null}), ...overrides };
 }
 
+test('confirmed organization read denial signals scope exit and preserves local storage', async () => {
+  const storage = memory();
+  await storage.set('ledger', 'preserved');
+  let denied = 0;
+  const engine = createSyncEngine(storage, 'org_demo', projection(), async () => client({
+    read: async () => { throw new SyncError('denied'); },
+  }), () => { denied += 1; });
+  engine.start();
+  try {
+    await until(() => engine.getSnapshot().mode === 'failed');
+    assert.equal(denied, 1);
+    assert.equal(await storage.get('ledger'), 'preserved');
+  } finally { engine.stop(); }
+});
+
 test('outbox survives restart, uses same operation ID after backoff', async () => {
   const storage = memory();
   const sent = [];

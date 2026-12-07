@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useState, type PropsWithChildren } from 'react';
 
+import { selectOrganization } from '@/features/business/scope';
 import { authSession } from '@/services/auth';
 import { useWorkDataLifecycle } from '@/hooks/use-work-data-lifecycle';
 import type { AccountIdentity } from '../storage/scoped';
@@ -8,7 +9,9 @@ import { createScopedWorkData, type WorkData } from './index';
 const WorkDataContext = createContext<WorkData | null>(null);
 
 export function WorkDataProvider({ account, organizationId, children }: PropsWithChildren<{ account: AccountIdentity | null; organizationId?: string }>) {
-  const [data] = useState(() => createScopedWorkData(account, organizationId));
+  const [data] = useState(() => createScopedWorkData(account, organizationId, () => {
+    if (account && organizationId) selectOrganization(account);
+  }));
   useWorkDataLifecycle(data);
   useEffect(() => authSession.subscribe(() => {
     const user = authSession.getSnapshot().user;

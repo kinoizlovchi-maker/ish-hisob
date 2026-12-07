@@ -1,9 +1,11 @@
 import { currencies, type Currency } from '../../functions/src/payroll';
-import { createContext, useContext, useEffect, useMemo, useState, type PropsWithChildren } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type PropsWithChildren } from 'react';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 
+import { StorageRuntimeError } from '@/data/storage/runtime-error';
 import { LocationMessage } from '@/core/shifts/gps';
 import { localStorage } from '@/data/storage/asyncStorage';
+import { serialQueue } from '@/data/storage/keyValue';
 import { locales, strings, type Label, type Language } from './strings';
 
 export type ThemePreference = 'system' | 'light' | 'dark';
@@ -17,30 +19,35 @@ const Context = createContext<null | (Preferences & {
 
 export function PreferencesProvider({ children }: PropsWithChildren) {
   const [preferences, setPreferences] = useState(defaults);
+  const latest = useRef(defaults);
+  const [run] = useState(() => serialQueue());
   const scheme = useColorScheme();
   useEffect(() => {
     let mounted = true;
-    void localStorage.get(KEY).then(raw => {
+    void run(async () => {
+      const raw = await localStorage.get(KEY);
       if (!raw || !mounted) return;
       const value = JSON.parse(raw) as Partial<Preferences> | null;
       if (!value) return;
-      setPreferences({
+      latest.current = {
         language: value.language === 'ru' || value.language === 'en' ? value.language : 'uz',
         appearance: value.appearance === 'dark' || value.appearance === 'light' ? value.appearance : 'system',
-      });
+      };
+      setPreferences(latest.current);
     }).catch(() => undefined);
     return () => { mounted = false; };
-  }, []);
+  }, [run]);
 
   const value = useMemo(() => ({
     ...preferences,
     scheme: preferences.appearance === 'system' ? scheme === 'dark' ? 'dark' as const : 'light' as const : preferences.appearance,
-    async update(patch: Partial<Preferences>) {
-      const next = { ...preferences, ...patch };
+    update: (patch: Partial<Preferences>) => run(async () => {
+      const next = { ...latest.current, ...patch };
       await localStorage.set(KEY, JSON.stringify(next));
+      latest.current = next;
       setPreferences(next);
-    },
-  }), [preferences, scheme]);
+    }),
+  }), [preferences, run, scheme]);
 
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }
@@ -77,7 +84,8 @@ export function useI18n() {
         const minutes = Math.floor(Math.max(0, ms) / 60_000);
         return Math.floor(minutes / 60) + ' ' + t('durationHour') + ' ' + minutes % 60 + ' ' + t('durationMinute');
       },
-      error: (error: unknown) => error instanceof LocationMessage && Object.hasOwn(strings, error.code)
+      error: (error: unknown) => error instanceof StorageRuntimeError ? t(error.code) + ' · ' + error.code
+        : error instanceof LocationMessage && Object.hasOwn(strings, error.code)
         ? t(error.code as Label)
         : language === 'uz' && error instanceof Error ? error.message : t('workError'),
     };

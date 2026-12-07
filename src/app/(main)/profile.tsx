@@ -17,6 +17,7 @@ import type { WorkplaceInput, WorkplaceRecord } from '@/data/repositories/contra
 import { useScopedWorkData } from '@/data/state/context';
 import { usePayrollEditor, usePersonalPayroll } from '@/features/onboarding/context';
 import { setupCopy } from '@/features/onboarding/copy';
+import { BrandMark } from '@/components/brand-mark';
 import { FirebaseDiagnostics } from '@/components/firebase-diagnostics';
 import { newRecordId } from '@/data/storage/ids';
 import { useTheme } from '@/hooks/use-theme';
@@ -143,7 +144,7 @@ export default function ProfileScreen() {
 
   return (
     <Screen>
-      <PageHeading title={t('profile')} />
+      <PageHeading leading={<BrandMark />} title={t('profile')} />
       <StateCard error={error} />
       {notice ? <ThemedText accessibilityLiveRegion="polite" type="smallBold" themeColor="actionText">{notice}</ThemedText> : null}
       <Panel>

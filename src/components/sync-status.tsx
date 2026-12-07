@@ -1,3 +1,4 @@
+import { isCurrency } from '../../functions/src/payroll';
 import { useState, useSyncExternalStore } from 'react';
 import { Alert, View } from 'react-native';
 
@@ -25,7 +26,7 @@ function LiveStatus({ sync }: { sync: NonNullable<WorkData['sync']> }) {
     try {
       const fields = JSON.parse(value) as unknown[];
       if (entity === 'advances' && typeof fields[0] === 'number' && typeof fields[2] === 'string') {
-        return money(fields[0]) + ' · ' + date(fields[2]) + (fields[1] ? ' · ' + String(fields[1]) : '');
+        return money(fields[0], isCurrency(fields[3]) ? fields[3] : 'UZS') + ' · ' + date(fields[2]) + (fields[1] ? ' · ' + String(fields[1]) : '');
       }
       if (entity === 'shifts' && typeof fields[0] === 'string') {
         return date(fields[0], { dateStyle: 'short', timeStyle: 'short' }) + ' → ' +

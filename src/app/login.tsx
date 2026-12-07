@@ -1,13 +1,10 @@
 import { Redirect, useLocalSearchParams } from 'expo-router';
-import { Clock3 } from 'lucide-react-native';
 import { useState } from 'react';
-import { Linking, StyleSheet, View } from 'react-native';
+import { Image, Linking, StyleSheet, View } from 'react-native';
 
 import { ThemedText } from '@/components/themed-text';
-import { decorativeProps } from '@/components/ui/decorative';
 import { Button, Panel, Screen, layout } from '@/components/ui/primitives';
-import { useTheme } from '@/hooks/use-theme';
-import { useI18n } from '@/localization/preferences';
+import { useI18n, usePreferences } from '@/localization/preferences';
 import { personalSetup } from '@/features/onboarding/storage';
 import { setupCopy } from '@/features/onboarding/copy';
 import { track } from '@/features/telemetry/runtime';
@@ -16,7 +13,7 @@ import { authSession, useAuth } from '@/services/auth';
 export default function LoginScreen() {
   const auth = useAuth();
   const { intent } = useLocalSearchParams<{ intent?: string }>();
-  const theme = useTheme();
+  const { scheme } = usePreferences();
   const { t, language } = useI18n();
   const [guestError, setGuestError] = useState(false);
   const copy = setupCopy(language);
@@ -37,10 +34,8 @@ export default function LoginScreen() {
   return (
     <Screen>
       <View style={styles.content}>
-        <View {...decorativeProps} style={[styles.symbol, { backgroundColor: theme.hero }]}>
-          <Clock3 size={34} color={theme.heroMuted} />
-        </View>
-        <ThemedText accessibilityRole="header" style={styles.heading}>IshHisob</ThemedText>
+        <Image accessibilityRole="image" accessibilityLabel="IshHisob" style={styles.logo} resizeMode="contain"
+          source={scheme === 'dark' ? require('../../assets/images/logo-dark.png') : require('../../assets/images/logo-light.png')} />
         <Panel>
           <Button tone="primary" label={t(auth.busy ? 'signingIn' : 'google')}
             busy={auth.busy} disabled={!authSession.googleAvailable()} onPress={() => signIn('google')} />
@@ -62,7 +57,6 @@ export default function LoginScreen() {
 
 const styles = StyleSheet.create({
   content: { flex: 1, width: '100%', maxWidth: 420, alignSelf: 'center', paddingTop: 65, gap: 18 },
-  symbol: { width: 70, height: 70, borderRadius: 22, alignItems: 'center', justifyContent: 'center', alignSelf: 'center' },
-  heading: { textAlign: 'center', fontSize: 35, lineHeight: 43, fontWeight: '800', letterSpacing: -1 },
+  logo: { width: '55%', maxWidth: 176, aspectRatio: 1, alignSelf: 'center' },
   center: { textAlign: 'center' },
 });

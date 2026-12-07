@@ -53,8 +53,10 @@ function xml(value: Cell) {
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
 }
 
-export function reportHtml(table: Table) {
-  return '<!doctype html><html><head><meta charset="UTF-8"><style>body{font-family:Arial,"Noto Sans",sans-serif;margin:24px}table{border-collapse:collapse;width:100%}td{padding:8px;border-bottom:1px solid #ddd}tr:first-child{font-size:22px;font-weight:bold;color:#075e45}</style></head><body><table>' +
+export function reportHtml(table: Table, logo?: string) {
+  const brand = logo && /^[A-Za-z0-9+/]+={0,2}$/.test(logo)
+    ? '<img width="68" height="68" alt="IshHisob" src="data:image/png;base64,' + logo + '">' : '';
+  return '<!doctype html><html><head><meta charset="UTF-8"><style>body{font-family:Arial,"Noto Sans",sans-serif;margin:24px}table{border-collapse:collapse;width:100%}td{padding:8px;border-bottom:1px solid #ddd}tr:first-child{font-size:22px;font-weight:bold;color:#075e45}</style></head><body>' + brand + '<table>' +
     table.map(row => '<tr>' + row.map(cell => '<td>' + xml(cell) + '</td>').join('') + '</tr>').join('') +
     '</table></body></html>';
 }

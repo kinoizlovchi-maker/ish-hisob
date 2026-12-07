@@ -1,11 +1,14 @@
 import { configuredNativeApp } from '@/services/firebase/native-app.native';
+import { serialQueue } from '@/data/storage/keyValue';
 import { localStorage } from '@/data/storage/asyncStorage';
 import { fallback, type Metric } from './model';
 
 const consentKey = 'ishhisob:diagnostic-consent:v1';
 let consent = false;
 let flags = fallback;
-let ready: Promise<void> | undefined;
+let initialized = false;
+let consentRevision = 0;
+const run = serialQueue();
 const enabled = () => process.env.EXPO_PUBLIC_DIAGNOSTICS_ENABLED === 'true';
 
 async function apply() {
@@ -21,22 +24,32 @@ async function apply() {
 }
 
 async function initialize() {
-  ready ??= localStorage.get(consentKey).then(async value => { consent = value === 'yes'; await apply(); });
-  await ready;
+  if (initialized) return;
+  consent = await localStorage.get(consentKey) === 'yes';
+  await apply();
+  initialized = true;
 }
 
 export async function setDiagnosticConsent(value: boolean) {
-  await localStorage.set(consentKey, value ? 'yes' : 'no');
-  consent = value;
-  await apply();
+  consentRevision++;
+  if (!value) consent = false;
+  await run(async () => {
+    await localStorage.set(consentKey, value ? 'yes' : 'no');
+    consent = value;
+    await apply();
+    initialized = true;
+  });
 }
 
 export function track(event: Metric) {
   if (!enabled()) return;
-  void initialize().then(async () => {
+  const revision = consentRevision;
+  void run(async () => {
+    await initialize();
     if (!consent) return;
     const analytics = await import('@react-native-firebase/analytics');
     if (event === 'onboarding' && await localStorage.get('ishhisob:onboarding-logged:v1')) return;
+    if (!consent || revision !== consentRevision) return;
     await analytics.logEvent(analytics.getAnalytics(), event);
     if (event === 'onboarding') await localStorage.set('ishhisob:onboarding-logged:v1', 'yes');
   }).catch(() => undefined);
@@ -44,11 +57,14 @@ export function track(event: Metric) {
 
 export function reportRuntimeFailure() {
   if (!enabled() || __DEV__) return;
-  void initialize().then(async () => {
+  const revision = consentRevision;
+  void run(async () => {
+    await initialize();
     if (!consent) return;
     const library = await import('@react-native-firebase/crashlytics');
     const sanitized = new Error('IshHisob runtime failure');
     sanitized.stack = 'Error: IshHisob runtime failure';
+    if (!consent || revision !== consentRevision) return;
     library.recordError(library.getCrashlytics(), sanitized);
   }).catch(() => undefined);
 }

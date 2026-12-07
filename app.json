@@ -9,11 +9,10 @@
     "userInterfaceStyle": "automatic",
     "android": {
       "package": "com.ishhisob.app",
+      "versionCode": 2,
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
-        "foregroundImage": "./assets/images/android-icon-foreground.png",
-        "backgroundImage": "./assets/images/android-icon-background.png",
-        "monochromeImage": "./assets/images/android-icon-monochrome.png"
+        "backgroundColor": "#07120F",
+        "foregroundImage": "./assets/images/adaptive-icon.png"
       },
       "permissions": [
         "ACCESS_FINE_LOCATION",
@@ -23,23 +22,24 @@
     },
     "ios": {
       "bundleIdentifier": "com.ishhisob.app",
-      "icon": "./assets/expo.icon"
+      "icon": "./assets/images/icon.png"
     },
     "web": {
       "output": "server",
-      "favicon": "./assets/images/favicon.png"
+      "favicon": "./assets/images/splash-icon.png"
     },
     "plugins": [
       "expo-router",
       [
         "expo-splash-screen",
         {
-          "backgroundColor": "#064E3B",
+          "backgroundColor": "#07120F",
           "image": "./assets/images/splash-icon.png",
-          "imageWidth": 76
+          "imageWidth": 112
         }
       ],
-      "expo-secure-store"
+      "expo-secure-store",
+      "expo-location"
     ],
     "experiments": {
       "typedRoutes": true,

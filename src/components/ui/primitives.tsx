@@ -31,9 +31,10 @@ export function Screen({ children }: PropsWithChildren) {
   );
 }
 
-export function PageHeading({ title, caption, action }: { title: string; caption?: string; action?: ReactNode }) {
+export function PageHeading({ title, caption, action, leading }: { title: string; caption?: string; action?: ReactNode; leading?: ReactNode }) {
   return (
     <View style={layout.between}>
+      {leading}
       <View style={layout.grow}>
         <ThemedText accessibilityRole="header" style={styles.heading}>{title}</ThemedText>
         {caption ? <ThemedText style={styles.caption} type="small" themeColor="textSecondary">{caption}</ThemedText> : null}
@@ -117,7 +118,7 @@ export function StateCard({ loading, error, empty, retry }: {
   return <Panel>
     <Icon size={21} color={error ? theme.danger : theme.textSecondary} />
     <ThemedText type="small" accessibilityRole={error ? 'alert' : undefined}>{error || empty}</ThemedText>
-    {error && retry ? <Button label={t('retry')} onPress={() => void retry()} /> : null}
+    {error && retry ? <Button label={t('retry')} onPress={() => { void Promise.resolve().then(retry).catch(() => undefined); }} /> : null}
   </Panel>;
 }
 

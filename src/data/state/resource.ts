@@ -1,9 +1,11 @@
+import { storageCode, type StorageCode } from '../storage/runtime-error';
 import { serialQueue } from '../storage/keyValue';
 
 interface Snapshot<T> {
   data?: T;
   loading: boolean;
   error: string;
+  errorCode?: StorageCode;
 }
 
 export function createResource<T>(load: () => Promise<T>) {
@@ -14,7 +16,7 @@ export function createResource<T>(load: () => Promise<T>) {
   const run = serialQueue();
 
   function publish(next: Snapshot<T>) {
-    if (snapshot.data === next.data && snapshot.loading === next.loading && snapshot.error === next.error) return;
+    if (snapshot.data === next.data && snapshot.loading === next.loading && snapshot.error === next.error && snapshot.errorCode === next.errorCode) return;
     snapshot = next;
     for (const listener of listeners) listener();
   }
@@ -35,7 +37,7 @@ export function createResource<T>(load: () => Promise<T>) {
         return commit(await load());
       } catch (error) {
         const message = error instanceof Error ? error.message : 'Saqlangan ma’lumotni o‘qib bo‘lmadi.';
-        publish({ ...snapshot, loading: false, error: message });
+        publish({ ...snapshot, loading: false, error: message, errorCode: storageCode(error) });
         return undefined;
       }
     }).finally(() => { refreshing = undefined; });

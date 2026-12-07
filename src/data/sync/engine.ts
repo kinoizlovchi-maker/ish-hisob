@@ -27,6 +27,7 @@ interface Snapshot {
 
 export function createSyncEngine(
   storage: KeyValue, accountId: string, projection: Projection, open: () => Promise<SyncTransport | null>,
+  onReadDenied?: () => void,
 ) {
   const journal = createJournal(storage, accountId);
   const local = serialQueue();
@@ -283,7 +284,14 @@ export function createSyncEngine(
         if (!job || !current(generation)) break;
         await send(client, job, generation);
       }
-      if (current(generation)) await pull(client, generation);
+      if (current(generation)) {
+        try {
+          await pull(client, generation);
+        } catch (error) {
+          if (current(generation) && error instanceof SyncError && error.kind === 'denied') onReadDenied?.();
+          throw error;
+        }
+      }
       if (current(generation) && client.listAccounts) {
         const page = await client.listAccounts(null);
         if (current(generation)) choices = page.organizations;

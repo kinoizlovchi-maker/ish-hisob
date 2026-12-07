@@ -8,6 +8,7 @@ import { estimatePayroll, policyPeriod, type PayrollPolicy } from '@/core/payrol
 import { checkPosition } from '@/core/shifts/gps';
 import { newRecordId } from '@/data/storage/ids';
 import type { WorkData } from '@/data/state';
+import { useWorkRecords } from '@/hooks/use-work-records';
 import { useI18n } from '@/localization/preferences';
 import { readFreshLocation } from '@/services/location';
 import { setupCopy } from './copy';
@@ -26,7 +27,8 @@ export function SetupWizard({ value, name, work, save, close }: {
   const [startDay, setStartDay] = useState(String(draft.startDay));
   const [payday, setPayday] = useState(String(draft.payday));
   const [today] = useState(workDate);
-  const [gpsReady, setGpsReady] = useState(() => !!work.workplace.getSnapshot().data?.current);
+  const { data: workplace, errorCode } = useWorkRecords(work.workplace);
+  const gpsReady = !!workplace?.current;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const lock = useRef(false);
@@ -50,7 +52,7 @@ export function SetupWizard({ value, name, work, save, close }: {
     const first = Number(startDay);
     const pay = Number(payday);
     const dayValid = (number: number) => Number.isInteger(number) && number >= 1 && number <= 31;
-    if (direction > 0 && step === 5 && draft.gps && !gpsReady) { setError(t('noPlace')); return; }
+    if (direction > 0 && step === 5 && draft.gps && !gpsReady) { setError(errorCode ? t('SECURE_WORKPLACE') + ' · SECURE_WORKPLACE' : t('noPlace')); return; }
     if (direction > 0 && ((step === 2 && amount === null) ||
         (step === 3 && (!Number.isInteger(time) || time < 1 || time > 1440 || !draft.weekdays.length)) ||
         (step === 4 && (!dayValid(first) || !dayValid(pay))))) { setError(copy('valid')); return; }
@@ -98,7 +100,6 @@ export function SetupWizard({ value, name, work, save, close }: {
         <Button label={copy('noGps')} selected={!draft.gps} onPress={() => update({ gps: false })} />
         {draft.gps ? <Button label={t('setLocation')} busy={busy} onPress={() => execute(async () => {
           await work.saveWorkplace(newRecordId(), checkPosition(await readFreshLocation(), Date.now()));
-          setGpsReady(true);
         })} /> : null}
         {draft.gps && gpsReady ? <ThemedText accessibilityLiveRegion="polite">{copy('gpsReady')}</ThemedText> : null}
       </> : null}

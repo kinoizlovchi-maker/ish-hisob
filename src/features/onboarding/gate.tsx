@@ -2,6 +2,7 @@ import { Modal } from 'react-native';
 import { useEffect, useMemo, useState, type PropsWithChildren } from 'react';
 import { Button, Screen, StateCard } from '@/components/ui/primitives';
 import { createScopedWorkData, type WorkData } from '@/data/state';
+import { StorageRuntimeError, storageCode, withStorageDeadline, type StorageCode } from '@/data/storage/runtime-error';
 import { accountStoragePrefix } from '@/data/storage/scoped';
 import { useI18n } from '@/localization/preferences';
 import { authSession, useAuth } from '@/services/auth';
@@ -22,7 +23,7 @@ function ScopeGate({ children, onSettled, booted }: PropsWithChildren<{ onSettle
   const [editing, edit] = useState<WorkData>();
   const [attempt, retry] = useState(0);
   const [result, setResult] = useState<{ welcome: boolean; existing: boolean; setup: SetupState }>();
-  const [failed, fail] = useState(false);
+  const [failed, fail] = useState<StorageCode>();
   const account = useMemo(() => auth.user ? { uid: auth.user.uid, projectId: auth.user.projectId } : null, [auth.user]);
   const work = useMemo(() => createScopedWorkData(account), [account]);
 
@@ -30,12 +31,15 @@ function ScopeGate({ children, onSettled, booted }: PropsWithChildren<{ onSettle
     if (auth.mode === 'restoring' || auth.mode === 'signing-out') return;
     let active = true;
     async function load() {
+      // Workplace migration is optional for startup and may depend on a locked SecureStore.
+      const optionalWorkplace = withStorageDeadline(work.workplace.refresh(), 750).catch(() => undefined);
       const [welcome, guest, setup, shifts, advances, settings, workplace] = await Promise.all([
         personalSetup.welcome(), personalSetup.guest(), personalSetup.load(account),
-        work.shifts.refresh(), work.advances.refresh(), work.settings.refresh(), work.workplace.refresh(),
+        work.shifts.refresh(), work.advances.refresh(), work.settings.refresh(), optionalWorkplace,
       ]);
       if (!active) return;
-      if (!shifts || !advances || !settings) throw new Error('Local data unavailable.');
+      if (!shifts || !advances || !settings) throw new StorageRuntimeError(work.shifts.getSnapshot().errorCode ??
+        work.advances.getSnapshot().errorCode ?? work.settings.getSnapshot().errorCode ?? 'LOCAL_STORAGE');
       const existing = setup.completed === true || (!setup.draft && (
         !!workplace?.current || settings.current.payday !== 5 || !!auth.user?.returning ||
         hasExistingRecords([shifts, advances, { records: [], recovery: settings.recovery }], settings.current.updatedAt)
@@ -49,16 +53,17 @@ function ScopeGate({ children, onSettled, booted }: PropsWithChildren<{ onSettle
       if (saved !== setup) await personalSetup.save(account, saved);
       if (active) setResult({ welcome: welcome || existing, existing, setup: saved });
     }
-    void load().catch(() => { if (active) fail(true); });
-    const timer = setTimeout(() => { if (active) fail(true); }, 12000);
-    return () => { active = false; clearTimeout(timer); };
+    void withStorageDeadline(load(), 12000).catch(error => {
+      if (active) { active = false; fail(storageCode(error)); }
+    });
+    return () => { active = false; };
   }, [account, work, auth.mode, auth.user?.returning, auth.user?.displayName, attempt]);
 
   useEffect(() => { if (result || failed) onSettled(true); }, [result, failed, onSettled]);
 
   if (!booted || auth.mode === 'signing-out' || auth.mode === 'restoring') return null;
-  if (!result) return failed ? <Screen><StateCard error={t('workError')} />
-    <Button label={t('retry')} onPress={() => { fail(false); retry(attempt + 1); }} /></Screen> : <Screen><StateCard loading /></Screen>;
+  if (!result) return failed ? <Screen><StateCard error={t(failed) + ' · ' + failed} />
+    <Button label={t('retry')} onPress={() => { fail(undefined); retry(attempt + 1); }} /></Screen> : <Screen><StateCard loading /></Screen>;
   if (!result.welcome) return <Welcome finish={async () => {
     await personalSetup.finishWelcome();
     setResult({ ...result, welcome: true });

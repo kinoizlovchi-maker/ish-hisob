@@ -14,7 +14,8 @@ Module._load = function(name, parent, main) {
 };
 
 const { parseMinor, validPayroll } = require('../functions/src/payroll');
-const { summarizePayroll } = require('../src/core/payroll');
+const { payrollPeriod, summarizePayroll } = require('../src/core/payroll');
+const { roundToHalfHour, workDate, workInstant } = require('../src/core/datetime');
 const { policyPeriod, snapshotFor } = require('../src/core/payroll/policy');
 const { setupRepository, initialDraft, hasExistingRecords, needsPersonalSetup } = require('../src/features/onboarding/storage');
 const { createLocalRepositories } = require('../src/data/repositories/localRecords');
@@ -26,6 +27,15 @@ function memory() {
 }
 const range = { start: '2026-12-01', end: '2026-12-31' };
 const record = (id, start, end, payroll) => ({ id, startedAt: start, endedAt: end, payroll, hourlyRate: 25000 });
+
+test('Tashkent midnight separates the fifth and sixth, including leap-month cutoffs', () => {
+  const midnight = workInstant('2028-03-06', '00:00');
+  assert.deepEqual(payrollPeriod(workDate(midnight.getTime() - 1), 5), { start: '2028-02-06', end: '2028-03-05' });
+  assert.deepEqual(payrollPeriod(workDate(midnight), 5), { start: '2028-03-06', end: '2028-04-05' });
+  assert.deepEqual(payrollPeriod('2028-02-29', 31), { start: '2028-02-01', end: '2028-02-29' });
+  assert.equal(roundToHalfHour(workInstant('2028-03-05', '23:44')).getTime(), midnight.getTime() - 1800000);
+  assert.equal(roundToHalfHour(workInstant('2028-03-05', '23:45')).getTime(), midnight.getTime());
+});
 
 test('hourly, per shift and variable credit exact snapshots including an overnight shift', () => {
   const overnight = record('night', '2026-12-01T18:30:00.000Z', '2026-12-01T21:00:00.000Z', { method: 'hourly', currency: 'UZS', amount: 12000 });
@@ -96,5 +106,5 @@ test('existing hourly rows load without financial rewriting; setup drafts and co
   await restart.forgetGuest();
   assert.equal(await restart.guest(), false);
   await storage.set(accountStoragePrefix(first) + 'personal-setup.v1', '{invalid');
-  await assert.rejects(restart.load(first), /Unsupported/);
+  await assert.rejects(restart.load(first), { code: 'SETUP_FORMAT' });
 });

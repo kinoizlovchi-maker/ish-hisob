@@ -4,6 +4,7 @@ import { File } from 'expo-file-system';
 import * as SQLite from 'expo-sqlite';
 import { getSecureStorage } from './secureStorage';
 import { copyAndVerify, eligibleStorageKey, type Entry } from './cipher-migration';
+import { StorageRuntimeError, storageCode } from './runtime-error';
 import { serialQueue, type KeyValue } from './keyValue';
 
 const filename = 'ishhisob-cipher-v1.db';
@@ -13,21 +14,22 @@ const run = serialQueue();
 let connection: Promise<SQLite.SQLiteDatabase> | undefined;
 
 async function open() {
-  const secure = await getSecureStorage();
-  if (!secure) throw new Error('Secure key storage unavailable.');
-  let key = await secure.get(keyName);
+  const keyFailure = (): never => { throw new StorageRuntimeError('SQLCIPHER_KEY'); };
+  const secure = await getSecureStorage().catch(keyFailure);
+  if (!secure) throw new StorageRuntimeError('SQLCIPHER_KEY');
+  let key = await secure.get(keyName).catch(keyFailure);
   if (!key) {
     const file = new File(SQLite.defaultDatabaseDirectory, filename);
-    if (file.exists || await AsyncStorage.getItem(authority)) throw new Error('Encryption key missing. Recovery required.');
+    if (file.exists || await AsyncStorage.getItem(authority)) throw new StorageRuntimeError('SQLCIPHER_KEY');
     key = [...await Crypto.getRandomBytesAsync(32)].map(byte => byte.toString(16).padStart(2, '0')).join('');
-    await secure.set(keyName, key);
+    await secure.set(keyName, key).catch(keyFailure);
   }
-  if (!/^[a-f0-9]{64}$/.test(key)) throw new Error('Invalid database key.');
+  if (!/^[a-f0-9]{64}$/.test(key)) throw new StorageRuntimeError('SQLCIPHER_KEY');
   const db = await SQLite.openDatabaseAsync(filename, { useNewConnection: true });
   try {
     await db.execAsync("PRAGMA key = \"x'" + key + "'\"");
     const cipher = await db.getFirstAsync<{ cipher_version?: string }>('PRAGMA cipher_version');
-    if (!cipher?.cipher_version) throw new Error('SQLCipher unavailable in this build.');
+    if (!cipher?.cipher_version) throw new StorageRuntimeError('SQLCIPHER_BUILD');
     await db.execAsync('CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS migration (version INTEGER PRIMARY KEY, count INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS legacy_manifest (key TEXT PRIMARY KEY, digest TEXT NOT NULL);');
     if (!await db.getFirstAsync('SELECT count FROM migration WHERE version = 1')) {
       const keys = (await AsyncStorage.getAllKeys()).filter(eligibleStorageKey);
@@ -49,25 +51,32 @@ async function open() {
     // From this point the legacy adapter must fail closed if a future build disables SQLCipher.
     await AsyncStorage.setItem(authority, '1');
     if (process.env.EXPO_PUBLIC_SQLCIPHER_CLEANUP_ENABLED === 'true') {
-      const manifest = await db.getAllAsync<{ key: string; digest: string }>('SELECT key, digest FROM legacy_manifest');
-      for (const row of manifest) {
-        if (!eligibleStorageKey(row.key)) continue;
-        const original = await AsyncStorage.getItem(row.key);
-        if (original !== null && await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, original) === row.digest) {
-          await AsyncStorage.removeItem(row.key);
-        }
-        if (await AsyncStorage.getItem(row.key) === null) await db.runAsync('DELETE FROM legacy_manifest WHERE key = ?', row.key);
-      }
+      await cleanupLegacy(db).catch(() => undefined);
     }
     return db;
   } catch (error) {
-    await db.closeAsync();
+    await db.closeAsync().catch(() => undefined);
     throw error;
   }
 }
 
+async function cleanupLegacy(db: SQLite.SQLiteDatabase) {
+  const manifest = await db.getAllAsync<{ key: string; digest: string }>('SELECT key, digest FROM legacy_manifest');
+  for (const row of manifest) {
+    if (!eligibleStorageKey(row.key)) continue;
+    const original = await AsyncStorage.getItem(row.key);
+    if (original !== null && await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, original) === row.digest) {
+      await AsyncStorage.removeItem(row.key);
+    }
+    if (await AsyncStorage.getItem(row.key) === null) await db.runAsync('DELETE FROM legacy_manifest WHERE key = ?', row.key);
+  }
+}
+
 function database() {
-  connection ??= open().catch(error => { connection = undefined; throw error; });
+  connection ??= open().catch(error => {
+    connection = undefined;
+    throw new StorageRuntimeError(storageCode(error, 'SQLCIPHER_OPEN'));
+  });
   return connection;
 }
 

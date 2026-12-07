@@ -1,5 +1,6 @@
 import { isCurrency, methods } from '../../../functions/src/payroll';
 import type { PayrollPolicy } from '@/core/payroll/policy';
+import { StorageRuntimeError } from '@/data/storage/runtime-error';
 import { localStorage } from '@/data/storage/asyncStorage';
 import type { KeyValue } from '@/data/storage/keyValue';
 import { accountStoragePrefix, type AccountIdentity } from '@/data/storage/scoped';
@@ -16,10 +17,10 @@ function bounded(value: unknown, min: number, max: number): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max;
 }
 
-function common(value: unknown): value is Omit<PayrollPolicy, 'amount'> & Record<string, unknown> {
+function common(value: unknown, draft = false): value is Omit<PayrollPolicy, 'amount'> & Record<string, unknown> {
   return object(value) && typeof value.name === 'string' && value.name.length <= 80 && isCurrency(value.currency) &&
     methods.some(method => method === value.method) && bounded(value.minutes, 1, 1440) &&
-    Array.isArray(value.weekdays) && value.weekdays.length > 0 && value.weekdays.length <= 7 &&
+    Array.isArray(value.weekdays) && (draft || value.weekdays.length > 0) && value.weekdays.length <= 7 &&
     value.weekdays.every(day => bounded(day, 0, 6)) && new Set(value.weekdays).size === value.weekdays.length &&
     bounded(value.startDay, 1, 31) && bounded(value.payday, 1, 31) && typeof value.gps === 'boolean';
 }
@@ -38,13 +39,13 @@ export function setupRepository(storage: KeyValue) {
       const raw = await storage.get(key(account));
       if (!raw) return { version: 1 };
       const value = parse(raw);
-      if (!object(value) || value.version !== 1 || (value.completed !== undefined && value.completed !== true)) throw new Error('Unsupported personal setup.');
+      if (!object(value) || value.version !== 1 || (value.completed !== undefined && value.completed !== true)) throw new StorageRuntimeError('SETUP_FORMAT');
       const { policy, draft } = value;
       if (policy !== undefined && (!common(policy) || !object(policy) || !bounded(policy.amount, policy.method === 'variable' ? 0 : 1, 1_000_000_000_000))) {
-        throw new Error('Invalid payroll policy.');
+        throw new StorageRuntimeError('SETUP_FORMAT');
       }
-      if (draft !== undefined && (!common(draft) || !object(draft) || !bounded(draft.step, 0, 6) ||
-          typeof draft.amount !== 'string' || draft.amount.length > 24)) throw new Error('Invalid setup draft.');
+      if (draft !== undefined && (!common(draft, true) || !object(draft) || !bounded(draft.step, 0, 6) ||
+          typeof draft.amount !== 'string' || draft.amount.length > 24)) throw new StorageRuntimeError('SETUP_FORMAT');
       return value as unknown as SetupState;
     },
     save: (account: AccountIdentity | null, value: SetupState) => storage.set(key(account), JSON.stringify(value)),

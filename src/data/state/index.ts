@@ -82,7 +82,7 @@ export interface GuestTransfer {
   payday: number | null;
 }
 
-export function createScopedWorkData(account: AccountIdentity | null, organizationId?: string) {
+export function createScopedWorkData(account: AccountIdentity | null, organizationId?: string, onOrganizationDenied?: () => void) {
   if (organizationId && (!account || !/^org_[A-Za-z0-9_-]{1,120}$/.test(organizationId))) throw new Error('Tashkilot identifikatori noto‘g‘ri.');
   const prefix = account ? accountStoragePrefix(account) + (organizationId ? organizationId + '.' : '') : '';
   let repositories = account ? accountRepositories.get(prefix) : guestRepositories;
@@ -99,7 +99,7 @@ export function createScopedWorkData(account: AccountIdentity | null, organizati
         ...target,
         applyWorkplace: target.workplace.applyCloud,
         workplaceHistory: target.workplace.history,
-      }), () => openSyncClient(account));
+      }), () => openSyncClient(account), organizationId ? onOrganizationDenied : undefined);
   }
 
   async function guestTransfer(): Promise<GuestTransfer> {
