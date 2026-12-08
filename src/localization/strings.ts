@@ -103,6 +103,8 @@ export const strings = {
   workSettings:['Ish sozlamalari','Рабочие настройки','Work settings'], placeName:['Ishxona nomi','Название рабочего места','Workplace name'], address:['Manzil','Адрес','Address'],
   gpsSettings:['GPS sozlamalari','Настройки GPS','GPS settings'], setLocation:['Joylashuvni yangilash','Обновить местоположение','Update location'],
   gpsPolicy:['Ish boshlash radiusi 10 m. Tekshiruv old planda ishlaydi.','Радиус начала смены — 10 м. Проверка работает на переднем плане.','Check-in radius is 10 m. Location is checked in the foreground.'],
+  gpsDisabled:['GPS bu versiyada o‘chirilgan.','GPS отключён в этой версии.','GPS is disabled in this version.'],
+  organizationGpsBlocked:['Tashkilotda smena boshlash uchun GPS tasdig‘i kerak. Bu versiyada yangi tashkilot smenasini boshlab bo‘lmaydi.','Для начала смены в организации требуется GPS. В этой версии начать новую смену организации нельзя.','Organization check-in requires GPS. Starting a new organization shift is unavailable in this version.'],
   gpsDevice:['Qurilma ruxsatlari','Разрешения устройства','Device permissions'], history:['O‘zgarishlar tarixi','История изменений','Change history'],
   rate:['Soatlik stavka','Почасовая ставка','Hourly rate'], ratePolicy:['Tarixiy smenalarning stavkasi o‘zgarishsiz hisoblanadi.','Ставка предыдущих смен сохраняется.','Past shifts keep their original hourly rate.'],
   payday:['To‘lov kuni (1–31)','День выплаты (1–31)','Pay day (1–31)'], badPayday:['1–31 orasidagi butun son kiriting.','Введите целое число от 1 до 31.','Enter a whole number from 1 to 31.'],

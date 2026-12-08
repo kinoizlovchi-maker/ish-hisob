@@ -1,4 +1,5 @@
 import { syncRequested } from '@/config/sync';
+import { canStartShift, gpsEnabled } from '@/config/location';
 import { openSyncClient } from '@/services/firebase/syncClient';
 import type {
   AdvanceChange, AdvanceRecord, AdvanceRepository, SettingsRepository, ShiftChange, ShiftRecord, ShiftRepository,
@@ -12,6 +13,7 @@ import { accountStoragePrefix, scopeStorage, type AccountIdentity } from '../sto
 import { createSyncEngine } from '../sync/engine';
 import { createProjection } from '../sync/projection';
 import { createResource } from './resource';
+import { withStorageDeadline } from '../storage/runtime-error';
 
 export interface WorkRepositories {
   shifts: ShiftRepository;
@@ -32,7 +34,9 @@ export function createWorkData(repositories: WorkRepositories, coordinator: () =
 
   return {
     shifts, advances, settings, workplace,
-    refresh: () => Promise.all([shifts.refresh(), advances.refresh(), settings.refresh(), workplace.refresh()]),
+    refresh: (includeWorkplace = true) => Promise.all([
+      shifts.refresh(), advances.refresh(), settings.refresh(), includeWorkplace ? workplace.refresh() : undefined,
+    ]),
     saveShift: (change: ShiftChange) => shifts.mutate(() => capture({
       entity: 'shifts', id: change.id, action: 'put',
       payload: change.mode === 'start' ? { startedAt: change.at.toISOString(), endedAt: null } : { endedAt: change.at.toISOString() },
@@ -58,7 +62,7 @@ export type LocalWorkData = ReturnType<typeof createWorkData>;
 
 const guestRepositories = {
   ...createLocalRepositories(localStorage),
-  workplace: createLocalWorkplaceRepository(localStorage, getSecureStorage),
+  workplace: createLocalWorkplaceRepository(localStorage, getSecureStorage, undefined, gpsEnabled),
 };
 
 function scopedRepositories(prefix: string) {
@@ -69,7 +73,7 @@ function scopedRepositories(prefix: string) {
   };
   return {
     ...createLocalRepositories(storage),
-    workplace: createLocalWorkplaceRepository(storage, secure),
+    workplace: createLocalWorkplaceRepository(storage, secure, undefined, gpsEnabled),
   };
 }
 
@@ -148,13 +152,22 @@ export function createScopedWorkData(account: AccountIdentity | null, organizati
   }
 
   async function exportLocal() {
+    const history = target.workplace.history();
     const [shifts, advances, workplaces, settings] = await Promise.all([
-      target.shifts.load(), target.advances.load(), target.workplace.history(), target.settings.load(),
+      target.shifts.load(), target.advances.load(), gpsEnabled ? history : withStorageDeadline(history, 1500).catch(() => null), target.settings.load(),
     ]);
-    return { schemaVersion: 1, source: 'local', exportedAt: new Date().toISOString(), shifts, advances, workplaces, settings };
+    return { schemaVersion: 1, source: 'local', exportedAt: new Date().toISOString(), shifts, advances,
+      workplaces: workplaces ?? [], ...(workplaces === null ? { workplacesUnavailable: true } : {}), settings };
   }
 
-  return { ...data, sync, guestTransfer, transferGuest, exportLocal, workplaceHistory: target.workplace.history };
+  async function saveShift(change: ShiftChange) {
+    if (change.mode === 'start' && !canStartShift(!!organizationId)) {
+      throw new Error('Tashkilotda smena boshlash uchun GPS tasdig‘i kerak.');
+    }
+    return data.saveShift(change);
+  }
+
+  return { ...data, saveShift, sync, guestTransfer, transferGuest, exportLocal, workplaceHistory: target.workplace.history };
 }
 
 export type WorkData = ReturnType<typeof createScopedWorkData>;

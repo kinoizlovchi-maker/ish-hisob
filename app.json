@@ -9,15 +9,11 @@
     "userInterfaceStyle": "automatic",
     "android": {
       "package": "com.ishhisob.app",
-      "versionCode": 2,
+      "versionCode": 4,
       "adaptiveIcon": {
         "backgroundColor": "#07120F",
         "foregroundImage": "./assets/images/adaptive-icon.png"
       },
-      "permissions": [
-        "ACCESS_FINE_LOCATION",
-        "ACCESS_COARSE_LOCATION"
-      ],
       "predictiveBackGestureEnabled": false
     },
     "ios": {
@@ -38,8 +34,7 @@
           "imageWidth": 112
         }
       ],
-      "expo-secure-store",
-      "expo-location"
+      "expo-secure-store"
     ],
     "experiments": {
       "typedRoutes": true,

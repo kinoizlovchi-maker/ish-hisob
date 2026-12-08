@@ -4,12 +4,15 @@ const Module = require('node:module');
 const path = require('node:path');
 const fs = require('node:fs');
 const ts = require('typescript');
+process.env.EXPO_PUBLIC_GPS_ENABLED = 'false';
 require.extensions['.ts'] = (mod, file) => mod._compile(ts.transpileModule(fs.readFileSync(file, 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, esModuleInterop: true },
 }).outputText, file);
 const load = Module._load;
+let nativeLocationImports = 0;
 Module._load = function (name, parent, main) {
   if (name === '@react-native-async-storage/async-storage') return {};
+  if (name === 'expo-location') { nativeLocationImports++; throw new Error('Unexpected location import'); }
   return load.call(this, name.startsWith('@/') ? path.resolve(__dirname, '../src', name.slice(2)) : name, parent, main);
 };
 const { captureLocation } = require('../src/services/location-capture');
@@ -19,6 +22,10 @@ const { summarizePayroll, calendarMonth } = require('../src/core/payroll');
 const { createResource } = require('../src/data/state/resource');
 const { StorageRuntimeError, withStorageDeadline } = require('../src/data/storage/runtime-error');
 const { initialDraft, setupRepository } = require('../src/features/onboarding/storage');
+const { setupStepOrder, visibleSetupStep } = require('../src/features/onboarding/steps');
+const { readFreshLocation } = require('../src/services/location');
+const { canStartShift } = require('../src/config/location');
+const { createLocalWorkplaceRepository } = require('../src/data/repositories/localWorkplace');
 
 const clock = 100000;
 const fix = (accuracy = 4, timestamp = clock, mocked = false) =>
@@ -74,6 +81,53 @@ test('a guest setup draft with an unfinished schedule can be reopened', async ()
   assert.deepEqual((await storage.load(null)).draft.weekdays, []);
   await storage.save(null, { version: 1, policy: { ...initialDraft, weekdays: [], amount: 500 } });
   await assert.rejects(storage.load(null), { code: 'SETUP_FORMAT' });
+});
+
+test('legacy GPS setup resumes at review and Back returns to the period', async () => {
+  const rows = new Map();
+  const storage = setupRepository({ get: async key => rows.get(key) ?? null, set: async (key, value) => rows.set(key, value) });
+  await storage.save(null, { version: 1, draft: { ...initialDraft, step: 5, gps: true } });
+  const { draft } = await storage.load(null);
+  const order = setupStepOrder(draft.method, false);
+  assert.deepEqual(order, [0, 1, 2, 3, 4, 6]);
+  assert.equal(visibleSetupStep(draft.step, order), 6);
+  assert.equal(order.at(-2), 4);
+  assert.equal(draft.gps, true);
+  assert.deepEqual(setupStepOrder('variable', false), [0, 1, 3, 4, 6]);
+  assert.equal(visibleSetupStep(5, setupStepOrder('hourly', true)), 5);
+});
+
+test('GPS-off blocks native import and organization start while allowing personal start', async () => {
+  await assert.rejects(readFreshLocation(), { code: 'gpsDisabled' });
+  assert.equal(nativeLocationImports, 0);
+  assert.equal(canStartShift(false), true);
+  assert.equal(canStartShift(true), false);
+});
+
+test('GPS-off new shifts have no proof and historical proof survives rewrite', async () => {
+  const memory = () => {
+    const rows = new Map();
+    return { get: async key => rows.get(key) ?? null, set: async (key, value) => rows.set(key, value), remove: async key => rows.delete(key) };
+  };
+  const local = memory();
+  const secure = memory();
+  const timestamp = '2026-12-08T07:00:00.000Z';
+  const legacy = JSON.stringify({ lat: 0, lon: 0, accuracy: 4, updatedAt: timestamp });
+  await local.set('ishhisob:workplace', legacy);
+  const workplaces = createLocalWorkplaceRepository(local, async () => secure, undefined, false);
+  assert.equal((await workplaces.history()).length, 1);
+  assert.equal(await local.get('ishhisob:workplace'), legacy);
+  const now = () => new Date('2026-12-08T10:00:00.000Z');
+  const records = createLocalRepositories(local, now);
+  const proof = { workplaceId: 'site', radius: 10, sampledAt: timestamp, checkedAt: timestamp, accuracy: 4, distance: 0, mocked: false };
+  const payroll = { method: 'hourly', currency: 'UZS', amount: 25000 };
+  await records.shifts.save({ mode: 'start', id: 'historical', at: new Date(timestamp), workplaceSnapshot: proof, payroll });
+  await records.shifts.save({ mode: 'end', id: 'historical', at: new Date('2026-12-08T08:00:00.000Z') });
+  await records.shifts.save({ mode: 'start', id: 'without-gps', at: new Date('2026-12-08T09:00:00.000Z'), payroll });
+  await records.shifts.save({ mode: 'end', id: 'without-gps', at: now() });
+  const { records: saved } = await createLocalRepositories(local, now).shifts.load();
+  assert.deepEqual(saved[0].workplaceSnapshot, proof);
+  assert.equal(Object.hasOwn(saved[1], 'workplaceSnapshot'), false);
 });
 
 test('guest shift, advance and calendar totals persist with local storage only', async () => {

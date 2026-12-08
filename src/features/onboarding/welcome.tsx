@@ -12,6 +12,8 @@ import { setupCopy } from './copy';
 const icons = [ChartNoAxesColumn, Wallet];
 const pages = ['welcomeTime', 'welcomePay', 'welcomeMoney'] as const;
 
+Welcome.displayName = 'Welcome';
+
 export function Welcome({ finish }: { finish: () => Promise<void> }) {
   const { language, t } = useI18n();
   const preferences = usePreferences();

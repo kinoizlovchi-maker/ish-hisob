@@ -2,13 +2,14 @@ import { useEffect } from 'react';
 import { AppState } from 'react-native';
 
 import type { WorkData } from '@/data/state';
+import { gpsEnabled } from '@/config/location';
 import { refreshWorkDate, stopWorkDateTimer } from './use-work-date';
 
 export function useWorkDataLifecycle(workData: WorkData) {
   useEffect(() => {
     const refresh = () => {
       refreshWorkDate();
-      void workData.refresh();
+      void workData.refresh(gpsEnabled);
       workData.sync?.start();
     };
     const subscription = AppState.addEventListener('change', (state) => {

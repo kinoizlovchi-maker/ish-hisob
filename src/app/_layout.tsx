@@ -3,7 +3,8 @@ import { BrandSplash } from '@/features/onboarding/splash';
 import { OnboardingGate } from '@/features/onboarding/gate';
 import { useEffect, useState } from 'react';
 import { checkDeletionReceipts } from '@/features/deletion/receipts';
-import { refreshFeatureFlags, reportRuntimeFailure, track } from '@/features/telemetry/runtime';
+import { refreshFeatureFlags, track } from '@/features/telemetry/runtime';
+import { RenderBoundary } from '@/features/onboarding/render-boundary';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { ActivityIndicator, AppState, StyleSheet, View } from 'react-native';
@@ -16,8 +17,10 @@ import { useAuth } from '@/services/auth';
 void SplashScreen.preventAutoHideAsync().catch(() => undefined);
 
 export default function RootLayout() {
-  return <PreferencesProvider><Routes /></PreferencesProvider>;
+  return <RenderBoundary stage="startup"><PreferencesProvider><Routes /></PreferencesProvider></RenderBoundary>;
 }
+
+export { RouterRenderFallback as ErrorBoundary } from '@/features/onboarding/render-boundary';
 
 function Routes() {
   const auth = useAuth();
@@ -65,18 +68,6 @@ function Routes() {
       </View>
     </ThemeProvider>
   );
-}
-
-export function ErrorBoundary({ retry }: { retry: () => void }) {
-  useEffect(() => { reportRuntimeFailure(); }, []);
-  return <PreferencesProvider><ErrorNotice retry={retry} /></PreferencesProvider>;
-}
-
-function ErrorNotice({ retry }: { retry: () => void }) {
-  const { t } = useI18n();
-  return <View style={styles.pending}><ThemedText accessibilityRole="alert" onPress={retry}>
-    {t('workError')} · RT_RENDER · {t('retry')}
-  </ThemedText></View>;
 }
 
 const styles = StyleSheet.create({

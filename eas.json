@@ -3,11 +3,13 @@
   "build": {
     "preview": {
       "environment": "preview",
+      "env": { "EXPO_PUBLIC_GPS_ENABLED": "false" },
       "android": { "buildType": "apk" }
     },
     "preview-offline": {
       "extends": "preview",
       "env": {
+        "EXPO_PUBLIC_GPS_ENABLED": "false",
         "EXPO_PUBLIC_FIREBASE_ENABLED": "false",
         "EXPO_PUBLIC_SQLCIPHER_ENABLED": "true",
         "EXPO_PUBLIC_SQLCIPHER_CLEANUP_ENABLED": "false",

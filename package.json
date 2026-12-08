@@ -65,5 +65,6 @@
     "web": "expo start --web",
     "lint": "expo lint"
   },
+  "expo": { "autolinking": { "exclude": ["expo-location"] } },
   "private": true
 }

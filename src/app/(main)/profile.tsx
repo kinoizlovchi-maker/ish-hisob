@@ -12,6 +12,7 @@ import { SyncStatus } from '@/components/sync-status';
 import { ThemedText } from '@/components/themed-text';
 import { Badge, Button, Field, PageHeading, Panel, Screen, SectionTitle, Sheet, StateCard, layout } from '@/components/ui/primitives';
 import { checkPosition } from '@/core/shifts/gps';
+import { gpsEnabled } from '@/config/location';
 import { DEFAULT_HOURLY_RATE } from '@/core/shifts';
 import type { WorkplaceInput, WorkplaceRecord } from '@/data/repositories/contracts';
 import { useScopedWorkData } from '@/data/state/context';
@@ -109,6 +110,7 @@ export default function ProfileScreen() {
   }
 
   function updateLocation() {
+    if (!gpsEnabled) return;
     void run(async () => {
       if (!locationDraft.current) locationDraft.current = {
         id: newRecordId(), input: checkPosition(await readFreshLocation(), Date.now()),
@@ -174,8 +176,9 @@ export default function ProfileScreen() {
       <FirebaseDiagnostics key={user?.uid ?? 'guest'} />
       <Panel>
         <SectionTitle>{t('workSettings')}</SectionTitle>
-        <StateCard loading={workplace.loading || settings.loading} error={workplace.error || settings.error ? t('workError') : ''}
-          retry={() => Promise.all([workplace.retry(), settings.retry()])} />
+        <StateCard loading={(gpsEnabled && workplace.loading) || settings.loading} error={(gpsEnabled && workplace.error) || settings.error ? t('workError') : ''}
+          retry={() => gpsEnabled ? Promise.all([workplace.retry(), settings.retry()]) : settings.retry()} />
+        {gpsEnabled ? <>
         <View style={layout.row}>
           <MapPin size={21} color={theme.accent} />
           <View style={layout.grow}>
@@ -197,6 +200,7 @@ export default function ProfileScreen() {
             void run(async () => { setHistory(await data.workplaceHistory()); setHistoryLimit(15); open('history'); });
           }} />
         </View>
+        </> : null}
         <View style={layout.row}>
           <Clock3 size={18} color={theme.accent} />
           <ThemedText type="small" style={layout.grow}>{t('rate')} · {personalPayroll && !organization ? personalPayroll.method === 'variable' ? setupCopy(language)('variable') :

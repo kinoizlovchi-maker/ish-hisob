@@ -20,6 +20,8 @@ export function WorkDataProvider({ account, organizationId, children }: PropsWit
   return <WorkDataContext.Provider value={data}>{children}</WorkDataContext.Provider>;
 }
 
+WorkDataProvider.displayName = 'WorkDataProvider';
+
 export function useScopedWorkData(): WorkData {
   const data = useContext(WorkDataContext);
   if (!data) throw new Error('IshHisob ma’lumot sessiyasi ochilmagan.');

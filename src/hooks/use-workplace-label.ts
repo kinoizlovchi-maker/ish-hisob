@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
+import { gpsEnabled } from '@/config/location';
 
 import { getSecureStorage } from '@/data/storage/secureStorage';
 import { accountStoragePrefix } from '@/data/storage/scoped';
@@ -45,7 +46,7 @@ export function useWorkplaceLabel() {
     labels.set(key, next);
     return next;
   }, [key]);
-  useEffect(() => { void resource.refresh(); }, [resource]);
+  useEffect(() => { if (gpsEnabled) void resource.refresh(); }, [resource]);
   const state = useSyncExternalStore(resource.subscribe, resource.getSnapshot, resource.getSnapshot);
   return { label: state.data ?? empty, save: resource.save };
 }

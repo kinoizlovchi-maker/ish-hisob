@@ -38,6 +38,7 @@ export default function EarningsScreen() {
   const money = (value: bigint | number) => formatMoney(value, currency);
   const today = useWorkDate();
   const entitlement = useEntitlement();
+  const canExport = !org || canUsePaidFeatures(entitlement.data ?? null);
   const [reportError, setReportError] = useState(false);
   const [exporting, setExporting] = useState(false);
   const shifts = useWorkRecords(data.shifts);
@@ -64,7 +65,7 @@ export default function EarningsScreen() {
   const issueCount = (shifts.data?.recovery.length ?? 0) + (advances.data?.recovery.length ?? 0);
 
   async function exportReport(format: 'pdf' | 'xlsx') {
-    if (!ready || exporting || !canUsePaidFeatures(entitlement.data ?? null)) return;
+    if (!ready || exporting || !canExport) return;
     setExporting(true);
     setReportError(false);
     try {
@@ -148,7 +149,7 @@ export default function EarningsScreen() {
               </View>
               <IncomeChart range={range} amounts={summary.earningsByDate} weekly={weekly} currency={currency} />
             </Panel>
-            {canUsePaidFeatures(entitlement.data ?? null) ? <Panel>
+            {canExport ? <Panel>
               <SectionTitle>{t('reports')}</SectionTitle>
               <Stat label={t('averageDay')} value={money(summary.days ? summary.earnings / BigInt(summary.days) : 0n)} />
               <View style={layout.wrap}>

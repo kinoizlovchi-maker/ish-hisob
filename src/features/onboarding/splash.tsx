@@ -25,6 +25,8 @@ export function BrandSplash({ label }: { label: string }) {
   </View>;
 }
 
+BrandSplash.displayName = 'BrandSplash';
+
 const styles = StyleSheet.create({
   screen: { flex: 1, width: '100%', alignItems: 'center', justifyContent: 'center', backgroundColor: '#07120F' },
   logo: { width: 112, height: 112 },

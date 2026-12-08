@@ -2,6 +2,7 @@ import { parseMinor } from '../../../functions/src/payroll';
 import { snapshotFor } from '@/core/payroll/policy';
 import { useOrganizationScope } from '@/features/business/scope';
 import { usePersonalPayroll } from '@/features/onboarding/context';
+import { RenderBoundary } from '@/features/onboarding/render-boundary';
 import { track } from '@/features/telemetry/runtime';
 import { router } from 'expo-router';
 import { CalendarDays, ChevronLeft, ChevronRight, Clock3, MapPin, UserRound } from 'lucide-react-native';
@@ -19,6 +20,7 @@ import { calendarDate, calendarParts, daysInMonth, workDate, workInstant, workTi
 import { calendarMonth, summarizePayroll } from '@/core/payroll';
 import { activeShift, shiftStatus } from '@/core/shifts';
 import { workplaceSnapshot } from '@/core/shifts/gps';
+import { canStartShift, gpsEnabled } from '@/config/location';
 import { useScopedWorkData } from '@/data/state/context';
 import { newRecordId } from '@/data/storage/ids';
 import { useTheme } from '@/hooks/use-theme';
@@ -32,7 +34,11 @@ import { readFreshLocation } from '@/services/location';
 
 const weekdays = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'] as const;
 
-export default function HomeScreen() {
+export default function HomeRoute() {
+  return <RenderBoundary stage="home"><HomeScreen /></RenderBoundary>;
+}
+
+function HomeScreen() {
   const theme = useTheme();
   const { t, date, money: formatMoney, duration, error: translateError } = useI18n();
   const auth = useAuth();
@@ -40,6 +46,7 @@ export default function HomeScreen() {
   const organization = useOrganizationScope(auth.user);
   const personal = usePersonalPayroll();
   const policy = organization ? undefined : personal;
+  const startAllowed = canStartShift(!!organization);
   const currency = policy?.currency ?? 'UZS';
   const money = (value: bigint | number) => formatMoney(value, currency);
   const [variable, setVariable] = useState('');
@@ -93,6 +100,7 @@ export default function HomeScreen() {
   }
 
   function openPicker() {
+    if (!active && !startAllowed) return;
     resetTime();
     setVariable('');
     setPicker(active ? { mode: 'end', id: active.id } : {mode: 'start', id: newRecordId()});
@@ -108,11 +116,12 @@ export default function HomeScreen() {
       const selected = modified ? workInstant(workDate(initial), hours.padStart(2, '0') + ':' + minutes.padStart(2, '0')) : initial;
       if (selected.getTime() > Date.now()) throw new Error(t('dateFuture'));
       if (picker.mode === 'start') {
+        if (!startAllowed) { setFormError(t('organizationGpsBlocked')); return; }
         const amount = policy?.method === 'variable' ? parseMinor(variable, currency) : undefined;
         if (amount === null) { setFormError(t('validAmount')); return; }
         const payroll = policy ? snapshotFor(policy, workDate(selected), amount) : undefined;
         let proof;
-        if (policy?.gps !== false) {
+        if (gpsEnabled && policy?.gps !== false) {
           setGpsChecking(true);
           const current = await getWorkplace(data);
           if (!current) throw new Error(t('noPlace'));
@@ -157,21 +166,22 @@ export default function HomeScreen() {
           </View>
         </Panel>
       ) : null}
-      <StateCard loading={!ready && (shifts.loading || advances.loading)} error={shifts.error || advances.error ? t('workError') : ''} retry={data.refresh} />
+      <StateCard loading={!ready && (shifts.loading || advances.loading)} error={shifts.error || advances.error ? t('workError') : ''} retry={() => data.refresh(gpsEnabled)} />
       <Panel>
         <View style={layout.between}>
           <View style={[layout.row, layout.grow]}><Clock3 size={19} color={theme.accent} /><SectionTitle>{t('shift')}</SectionTitle></View>
           <Badge active={!!active} label={t(active ? 'active' : status === 'completed' ? 'shiftDone' : 'noShift')} />
         </View>
         {active ? <ShiftTimer startedAt={active.startedAt} /> : null}
-        <View style={layout.row}>
+        {gpsEnabled ? <View style={layout.row}>
           <MapPin size={17} color={theme.accent} />
           <View style={layout.grow}>
             <ThemedText type="smallBold">{workplace.data?.current ? label.name || t('workPlace') : t('noPlace')}</ThemedText>
             <ThemedText type="small" themeColor="textSecondary">{t(gpsChecking ? 'gpsChecking' : 'gpsReady')}</ThemedText>
           </View>
-        </View>
-        <Button tone="primary" onPress={openPicker} disabled={(!policy && status === 'completed') || !shifts.data || !!shifts.error}
+        </View> : null}
+        {!active && !startAllowed ? <ThemedText type="small" themeColor="textSecondary">{t('organizationGpsBlocked')}</ThemedText> : null}
+        <Button tone="primary" onPress={openPicker} disabled={(!active && !startAllowed) || (!policy && status === 'completed') || !shifts.data || !!shifts.error}
           label={t(active ? 'shiftEnd' : !policy && status === 'completed' ? 'shiftDone' : 'shiftStart')} />
       </Panel>
       <Panel>
@@ -240,6 +250,8 @@ function Legend({ label, color }: { label: string; color: string }) {
     <ThemedText type="small" themeColor="textSecondary">{label}</ThemedText>
   </View>;
 }
+
+HomeScreen.displayName = 'HomeScreen';
 
 const styles = StyleSheet.create({
   legend: { flexDirection: 'row', alignItems: 'center', gap: 5 },

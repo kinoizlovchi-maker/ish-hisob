@@ -9,10 +9,14 @@ import { checkPosition } from '@/core/shifts/gps';
 import { newRecordId } from '@/data/storage/ids';
 import type { WorkData } from '@/data/state';
 import { useWorkRecords } from '@/hooks/use-work-records';
+import { gpsEnabled } from '@/config/location';
 import { useI18n } from '@/localization/preferences';
 import { readFreshLocation } from '@/services/location';
 import { setupCopy } from './copy';
 import { initialDraft, type SetupState } from './storage';
+import { setupStepOrder, visibleSetupStep } from './steps';
+
+SetupWizard.displayName = 'SetupWizard';
 
 export function SetupWizard({ value, name, work, save, close }: {
   value: SetupState; name?: string | null; work: WorkData;
@@ -36,7 +40,9 @@ export function SetupWizard({ value, name, work, save, close }: {
   const policy = { ...draft, amount: amount ?? 0 } satisfies PayrollPolicy;
   const period = policyPeriod(today, policy);
   const estimate = estimatePayroll(policy, period);
-  const step = draft.step;
+  const order = setupStepOrder(draft.method, gpsEnabled);
+  const step = visibleSetupStep(draft.step, order);
+  const stepIndex = order.indexOf(step);
   const weekdays = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'] as const;
 
   function update(patch: Partial<typeof draft>) { setDraft(current => ({ ...current, ...patch })); }
@@ -52,12 +58,11 @@ export function SetupWizard({ value, name, work, save, close }: {
     const first = Number(startDay);
     const pay = Number(payday);
     const dayValid = (number: number) => Number.isInteger(number) && number >= 1 && number <= 31;
-    if (direction > 0 && step === 5 && draft.gps && !gpsReady) { setError(errorCode ? t('SECURE_WORKPLACE') + ' · SECURE_WORKPLACE' : t('noPlace')); return; }
+    if (gpsEnabled && direction > 0 && step === 5 && draft.gps && !gpsReady) { setError(errorCode ? t('SECURE_WORKPLACE') + ' · SECURE_WORKPLACE' : t('noPlace')); return; }
     if (direction > 0 && ((step === 2 && amount === null) ||
         (step === 3 && (!Number.isInteger(time) || time < 1 || time > 1440 || !draft.weekdays.length)) ||
         (step === 4 && (!dayValid(first) || !dayValid(pay))))) { setError(copy('valid')); return; }
-    const delta = (step === 1 && direction === 1 || step === 3 && direction === -1) && draft.method === 'variable' ? 2 : 1;
-    const next = { ...draft, step: Math.max(0, step + direction * delta),
+    const next = { ...draft, step: order[stepIndex + direction] ?? step,
       minutes: Number.isInteger(time) && time >= 1 && time <= 1440 ? time : draft.minutes,
       startDay: dayValid(first) ? first : draft.startDay, payday: dayValid(pay) ? pay : draft.payday };
     execute(async () => {
@@ -68,7 +73,7 @@ export function SetupWizard({ value, name, work, save, close }: {
 
   return <Screen>
     <PageHeading title={copy('setup')} action={close ? <Button label={t('cancel')} disabled={busy} onPress={close} /> : undefined} />
-    <Badge label={String(step + 1) + ' / 7'} active />
+    <Badge label={String(stepIndex + 1) + ' / ' + order.length} active />
     <Panel>
       {step === 0 ? <>
         <Field label={copy('name')} value={draft.name} maxLength={80} onChangeText={name => update({ name })} />
@@ -95,7 +100,7 @@ export function SetupWizard({ value, name, work, save, close }: {
         <Field label={copy('startDay')} value={startDay} maxLength={2} keyboardType="number-pad" onChangeText={setStartDay} />
         <Field label={copy('payday')} value={payday} maxLength={2} keyboardType="number-pad" onChangeText={setPayday} />
       </> : null}
-      {step === 5 ? <>
+      {gpsEnabled && step === 5 ? <>
         <Button label={copy('gps')} selected={draft.gps} onPress={() => update({ gps: true })} />
         <Button label={copy('noGps')} selected={!draft.gps} onPress={() => update({ gps: false })} />
         {draft.gps ? <Button label={t('setLocation')} busy={busy} onPress={() => execute(async () => {

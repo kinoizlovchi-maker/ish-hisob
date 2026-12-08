@@ -1,4 +1,4 @@
-import { currencies, type Currency } from '../../functions/src/payroll';
+import type { Currency } from '../../functions/src/payroll';
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type PropsWithChildren } from 'react';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 
@@ -7,6 +7,7 @@ import { LocationMessage } from '@/core/shifts/gps';
 import { localStorage } from '@/data/storage/asyncStorage';
 import { serialQueue } from '@/data/storage/keyValue';
 import { locales, strings, type Label, type Language } from './strings';
+import { formatMoney } from './money';
 
 export type ThemePreference = 'system' | 'light' | 'dark';
 const KEY = 'ishhisob:appearance:v1';
@@ -63,17 +64,7 @@ export function useI18n() {
   return useMemo(() => {
     const locale = locales[language];
     const t = (key: Label) => strings[key][language === 'uz' ? 0 : language === 'ru' ? 1 : 2];
-    const money = (value: number | bigint, currency: Currency = 'UZS') => {
-      const digits = currencies[currency];
-      const minor = BigInt(value);
-      const scale = 10n ** BigInt(digits);
-      const absolute = minor < 0n ? -minor : minor;
-      const units = absolute / scale;
-      const parts = new Intl.NumberFormat(locale, { style: 'currency', currency, minimumFractionDigits: digits, maximumFractionDigits: digits });
-      const unitValue = minor < 0n ? units === 0n ? -0 : -units : units;
-      const decimals = (absolute % scale).toString().padStart(digits, '0');
-      return parts.formatToParts(unitValue).map(part => part.type === 'fraction' ? decimals : part.value).join('');
-    };
+    const money = (value: number | bigint, currency: Currency = 'UZS') => formatMoney(value, locale, currency);
     function date(value: string | Date, options: Intl.DateTimeFormatOptions = { dateStyle: 'medium' }) {
       const time = typeof value === 'string' ? new Date(value.length === 10 ? value + 'T12:00:00Z' : value) : value;
       return new Intl.DateTimeFormat(locale, { ...options, timeZone: 'Asia/Tashkent' }).format(time);

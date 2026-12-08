@@ -9,6 +9,21 @@ function readClientFile(file, label) {
 
 module.exports = ({ config }) => {
   const phase8Plugins = [];
+  const gps = process.env.EXPO_PUBLIC_GPS_ENABLED === 'true';
+  if (gps) phase8Plugins.push('expo-location');
+  else config = {
+    ...config,
+    android: {
+      ...config.android,
+      blockedPermissions: [...new Set([
+        ...(config.android?.blockedPermissions ?? []),
+        'android.permission.ACCESS_FINE_LOCATION',
+        'android.permission.ACCESS_COARSE_LOCATION',
+        'android.permission.ACCESS_BACKGROUND_LOCATION',
+        'android.permission.FOREGROUND_SERVICE_LOCATION',
+      ])],
+    },
+  };
   if (process.env.EXPO_PUBLIC_SQLCIPHER_ENABLED === 'true') phase8Plugins.push(['expo-sqlite', { useSQLCipher: true }]);
   const testAds = process.env.EXPO_PUBLIC_ADS_TEST_ENABLED === 'true';
   if (testAds || process.env.EXPO_PUBLIC_ADMOB_BUILD_CONFIGURED === 'true') {

@@ -1,12 +1,14 @@
 import { Modal } from 'react-native';
 import { useEffect, useMemo, useState, type PropsWithChildren } from 'react';
 import { Button, Screen, StateCard } from '@/components/ui/primitives';
+import { gpsEnabled } from '@/config/location';
 import { createScopedWorkData, type WorkData } from '@/data/state';
 import { StorageRuntimeError, storageCode, withStorageDeadline, type StorageCode } from '@/data/storage/runtime-error';
 import { accountStoragePrefix } from '@/data/storage/scoped';
 import { useI18n } from '@/localization/preferences';
 import { authSession, useAuth } from '@/services/auth';
 import { PayrollContext, PayrollEditContext } from './context';
+import { RenderBoundary } from './render-boundary';
 import { SetupWizard } from './setup';
 import { hasExistingRecords, initialDraft, needsPersonalSetup, personalSetup, type SetupState } from './storage';
 import { Welcome } from './welcome';
@@ -16,6 +18,8 @@ export function OnboardingGate({ children, onSettled, booted }: PropsWithChildre
   const scope = auth.user ? accountStoragePrefix(auth.user) : auth.mode === 'guest' ? 'guest' : 'signed-out';
   return <ScopeGate key={scope} onSettled={onSettled} booted={booted}>{children}</ScopeGate>;
 }
+
+ScopeGate.displayName = 'ScopeGate';
 
 function ScopeGate({ children, onSettled, booted }: PropsWithChildren<{ onSettled: (ready: true) => void; booted: boolean }>) {
   const { t } = useI18n();
@@ -32,7 +36,7 @@ function ScopeGate({ children, onSettled, booted }: PropsWithChildren<{ onSettle
     let active = true;
     async function load() {
       // Workplace migration is optional for startup and may depend on a locked SecureStore.
-      const optionalWorkplace = withStorageDeadline(work.workplace.refresh(), 750).catch(() => undefined);
+      const optionalWorkplace = gpsEnabled ? withStorageDeadline(work.workplace.refresh(), 750).catch(() => undefined) : undefined;
       const [welcome, guest, setup, shifts, advances, settings, workplace] = await Promise.all([
         personalSetup.welcome(), personalSetup.guest(), personalSetup.load(account),
         work.shifts.refresh(), work.advances.refresh(), work.settings.refresh(), optionalWorkplace,
@@ -64,10 +68,10 @@ function ScopeGate({ children, onSettled, booted }: PropsWithChildren<{ onSettle
   if (!booted || auth.mode === 'signing-out' || auth.mode === 'restoring') return null;
   if (!result) return failed ? <Screen><StateCard error={t(failed) + ' · ' + failed} />
     <Button label={t('retry')} onPress={() => { fail(undefined); retry(attempt + 1); }} /></Screen> : <Screen><StateCard loading /></Screen>;
-  if (!result.welcome) return <Welcome finish={async () => {
+  if (!result.welcome) return <RenderBoundary key="welcome" stage="welcome"><Welcome finish={async () => {
     await personalSetup.finishWelcome();
     setResult({ ...result, welcome: true });
-  }} />;
+  }} /></RenderBoundary>;
   const needsSetup = auth.mode !== 'choose' && needsPersonalSetup(result.setup, result.existing);
   const wizard = needsSetup || editing ? <SetupWizard value={result.setup} name={auth.user?.displayName} work={editing ?? work}
     close={editing ? () => edit(undefined) : undefined} save={async setup => {
@@ -78,10 +82,10 @@ function ScopeGate({ children, onSettled, booted }: PropsWithChildren<{ onSettle
       await personalSetup.save(account, setup);
       setResult(previous => previous ? { ...previous, setup } : previous);
     }} /> : null;
-  if (needsSetup) return wizard;
+  if (needsSetup) return <RenderBoundary key="personal-setup" stage="personal-setup">{wizard}</RenderBoundary>;
   return <PayrollContext.Provider value={result.setup.policy}>
-    <PayrollEditContext.Provider value={edit}>{children}
-      {editing ? <Modal visible onRequestClose={() => edit(undefined)}>{wizard}</Modal> : null}
+    <PayrollEditContext.Provider value={edit}><RenderBoundary stage="navigation">{children}</RenderBoundary>
+      {editing ? <Modal visible onRequestClose={() => edit(undefined)}><RenderBoundary stage="personal-setup">{wizard}</RenderBoundary></Modal> : null}
     </PayrollEditContext.Provider>
   </PayrollContext.Provider>;
 }

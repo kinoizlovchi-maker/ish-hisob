@@ -8,6 +8,7 @@ export function createLocalWorkplaceRepository(
   local: KeyValue,
   getSecure: () => Promise<KeyValue | null>,
   clock = () => new Date(),
+  cleanupLegacy = true,
 ): WorkplaceRepository & { applyCloud(record: WorkplaceRecord, expected: string | null): Promise<boolean> } {
   const run = serialQueue();
   const unavailable = { available: false, current: null, recoveryCount: 0 };
@@ -18,7 +19,7 @@ export function createLocalWorkplaceRepository(
     if (!head) return { head, current: null, recoveryCount: 1, writable: false };
     const current = head.id ? (await readNode(secure, head.id))?.record ?? null : null;
     const writable = head.id === null || current !== null;
-    const remaining = writable ? await cleanupPublicWorkplace(local, secure, head) : 0;
+    const remaining = writable && cleanupLegacy ? await cleanupPublicWorkplace(local, secure, head) : 0;
     return { head, current, recoveryCount: head.recoveryCount + remaining + (writable ? 0 : 1), writable };
   }
 
