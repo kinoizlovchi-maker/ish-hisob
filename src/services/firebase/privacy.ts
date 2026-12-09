@@ -37,7 +37,7 @@ export async function exportCloud(account: AccountIdentity) {
   return { schemaVersion: 1, source: 'cloud', exportedAt: new Date().toISOString(), account: accountRecord, profile, data };
 }
 
-export async function requestDeletionWithReauthentication(account: AccountIdentity) {
+export async function requestDeletionWithReauthentication(account: AccountIdentity, password?: string) {
   ensureUser(account);
   const client = await openSyncClient(account);
   if (!client?.prepareDeletion || !client.requestDeletion) throw new Error('Hisobni o‘chirish so‘rovi bu muhitda mavjud emas.');
@@ -46,7 +46,7 @@ export async function requestDeletionWithReauthentication(account: AccountIdenti
   // The server requires an auth_time strictly later than the challenge's second.
   await new Promise(resolve => setTimeout(resolve, 1100));
   ensureUser(account);
-  if (!await authSession.reauthenticate(true)) return 'cancelled' as const;
+  if (!await authSession.reauthenticate(true, password)) return 'cancelled' as const;
   ensureUser(account);
   // Stage the receipt first so a timeout or process termination cannot lose the cleanup token.
   await saveDeletionReceipt(account, challengeId);

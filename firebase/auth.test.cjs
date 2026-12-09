@@ -34,10 +34,66 @@ Module._load = function(request, parent, main) {
   return load.call(this, request.startsWith('@/') ? path.resolve('src', request.slice(2)) : request, parent, main);
 };
 
-const { createAuthSession } = require('../src/services/auth/session');
+const { canUseCloud, createAuthSession } = require('../src/services/auth/session');
 const { createScopedWorkData } = require('../src/data/state');
 const user = (uid, projectId = 'demo-ishhisob') => ({ uid, projectId, displayName: uid, email: null, photoURL: null });
 const advance = (id, amount) => ({ mode: 'add', id, amount, note: '' });
+
+test('email registration, verification, reset and sign-in use one session without concurrent submissions', async () => {
+  const pending = deferred();
+  let current = null;
+  let submissions = 0;
+  let reset = 0;
+  const session = createAuthSession(async () => ({
+    observe: listener => { listener(current); return () => {}; },
+    current: () => current,
+    googleAvailable: false,
+    signIn: async () => null,
+    emailSignIn: async (email, _password, name) => {
+      submissions++;
+      if (!name) throw { code: 'auth/user-not-found' };
+      await pending.promise;
+      return current = { ...user('email-user'), email, displayName: name, providers: ['password'], emailVerified: false };
+    },
+    refreshVerification: async () => current = { ...current, emailVerified: true },
+    resetPassword: async () => { reset++; },
+    signOut: async () => { current = null; },
+  }));
+  await session.initialize();
+  assert.equal(session.emailAvailable(), true);
+  assert.equal(session.googleAvailable(), false);
+  const signUp = session.emailSignIn('test@example.test', 'NotARealPassword', 'Example');
+  await session.emailSignIn('test@example.test', 'NotARealPassword', 'Example');
+  assert.equal(submissions, 1);
+  pending.resolve();
+  await signUp;
+  assert.equal(session.getSnapshot().mode, 'authenticated');
+  assert.equal(canUseCloud(session.getSnapshot().user), false);
+  assert.equal(await session.refreshVerification(), true);
+  assert.equal(canUseCloud(session.getSnapshot().user), true);
+  await session.signOut();
+  assert.equal(await session.resetPassword('test@example.test'), true);
+  assert.equal(reset, 1);
+  await session.emailSignIn('test@example.test', 'NotARealPassword');
+  assert.equal(session.getSnapshot().mode, 'choose');
+  assert.doesNotMatch(session.getSnapshot().error, /not-found|test@example/);
+});
+
+test('expired email session is hidden when the SDK invalidates it', async () => {
+  let current = { ...user('expired-email'), providers: ['password'], emailVerified: true };
+  const session = createAuthSession(async () => ({
+    observe: listener => { listener(current); return () => {}; },
+    current: () => current,
+    signIn: async () => null,
+    signOut: async () => { current = null; },
+    refreshVerification: async () => { current = null; throw { code: 'auth/user-token-expired' }; },
+  }));
+  await session.initialize();
+  assert.equal(session.getSnapshot().mode, 'authenticated');
+  assert.equal(await session.refreshVerification(), false);
+  assert.equal(session.getSnapshot().user, null);
+  assert.equal(canUseCloud(session.getSnapshot().user), false);
+});
 
 function deferred() {
   let resolve;

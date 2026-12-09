@@ -3,7 +3,7 @@ import { createAdvance, parseAdvanceAmount, withWorkDate } from '@/core/advances
 import { comparable } from '@/data/sync/model';
 import { workDate, isCalendarDate } from '@/core/datetime';
 import { containsDate, payrollPeriod } from '@/core/payroll';
-import { finishShift, startShift } from '@/core/shifts';
+import { extendShift, finishShift, startShift, findOverlappingShift } from '@/core/shifts';
 import {
   defaultSettings, mayBeActive, migrateAdvances, migrateSettings, migrateShifts, validAdvanceRecord, validShiftRecord,
 } from '../migrations/workRecords';
@@ -28,6 +28,7 @@ function resolveActiveConflicts(data: Records<ShiftRecord>): Records<ShiftRecord
       issue(SHIFT_KEY, shift, 'Bir nechta faol smena topildi.', true))],
   };
 }
+
 
 export function createLocalRepositories(storage: KeyValue, clock = () => new Date()) {
   const shifts = recordStorage({ storage, key: SHIFT_KEY, loadLegacy: () => migrateShifts(storage), validate: validShiftRecord, canBeActive: mayBeActive });
@@ -64,16 +65,22 @@ export function createLocalRepositories(storage: KeyValue, clock = () => new Dat
           throw new Error('Noaniq eski faol smena bor. Avval tiklash tafsilotlarini tekshiring.');
         }
         if (change.payroll && !validPayroll(change.payroll)) throw new Error('Invalid payroll snapshot.');
-        const entry = startShift(data.records, change.at, now, undefined, !!change.payroll);
+        const entry = startShift(data.records, change.at, now);
         const record = { ...entry, ...metadata(change.id, timestamp, timestamp), workplaceSnapshot: change.workplaceSnapshot, ...(change.payroll ? { payroll: change.payroll } : {}) };
         return { ...data, records: [...data.records, record] };
       }
       if (existing?.endedAt === change.at.toISOString()) return data;
-      const entry = finishShift(data.records, change.id, change.at, now);
+      if (change.mode === 'extend' && (!existing || existing.endedAt !== change.expectedEnd)) {
+        throw new Error('Smena o‘zgargan. Qayta ochib tekshiring.');
+      }
+      const entry = change.mode === 'extend' && existing
+        ? { ...extendShift(data.records, existing, change.at, now),
+            extensions: [...(existing.extensions ?? []), { previousEnd: change.expectedEnd, newEnd: change.at.toISOString(), editedAt: timestamp }] }
+        : finishShift(data.records, change.id, change.at, now);
       return {
         ...data,
         records: data.records.map((shift) => shift.id === entry.id
-          ? { ...shift, endedAt: entry.endedAt, updatedAt: timestamp } : shift),
+          ? { ...shift, ...entry, updatedAt: timestamp } : shift),
       };
     }),
   };
@@ -155,7 +162,10 @@ export function createLocalRepositories(storage: KeyValue, clock = () => new Dat
           (record.endedAt === null && (data.recovery.some(entry => entry.mayBeActive) ||
             data.records.some(entry => entry.id !== record.id && entry.endedAt === null)))) return data;
       applied = true;
-      return { records: [...data.records.filter(entry => entry.id !== record.id), record],
+      return { records: [...data.records.filter(entry => entry.id !== record.id), { ...record,
+        ...(record.closedAt === undefined && previous?.closedAt ? { closedAt: previous.closedAt } : {}),
+        ...(record.extensions === undefined && previous?.extensions ? { extensions: previous.extensions } : {}),
+      }],
         recovery: archive && previous ? [...data.recovery, issue(SHIFT_KEY, previous, 'Sinxronizatsiya ziddiyati: mahalliy nusxa.', false)] : data.recovery };
     });
     return applied;
@@ -192,6 +202,8 @@ export function createLocalRepositories(storage: KeyValue, clock = () => new Dat
       if (existing && comparable('shifts', existing) !== comparable('shifts', record)) throw new Error('Import identifikatori band.');
       if (existing) return data;
       if (!record.endedAt) throw new Error('Faol smenani import qilib bo‘lmaydi.');
+      const overlap = findOverlappingShift(data.records, new Date(record.startedAt), new Date(record.endedAt));
+      if (overlap) throw new Error('Import qilingan smena mavjud smena bilan kesishmoqda.');
       return { ...data, records: [...data.records, record] };
     });
   }
@@ -207,5 +219,4 @@ export function createLocalRepositories(storage: KeyValue, clock = () => new Dat
 
   return { shifts: shiftRepository, advances: advanceRepository, settings: settingsRepository,
     applyShift, applyAdvance, applySettings, importShift, importAdvance };
-
 }

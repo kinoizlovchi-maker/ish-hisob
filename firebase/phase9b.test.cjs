@@ -117,12 +117,14 @@ test('GPS-off new shifts have no proof and historical proof survives rewrite', a
   const workplaces = createLocalWorkplaceRepository(local, async () => secure, undefined, false);
   assert.equal((await workplaces.history()).length, 1);
   assert.equal(await local.get('ishhisob:workplace'), legacy);
-  const now = () => new Date('2026-12-08T10:00:00.000Z');
+  let clock = new Date('2026-12-08T10:00:00.000Z');
+  const now = () => clock;
   const records = createLocalRepositories(local, now);
   const proof = { workplaceId: 'site', radius: 10, sampledAt: timestamp, checkedAt: timestamp, accuracy: 4, distance: 0, mocked: false };
   const payroll = { method: 'hourly', currency: 'UZS', amount: 25000 };
   await records.shifts.save({ mode: 'start', id: 'historical', at: new Date(timestamp), workplaceSnapshot: proof, payroll });
   await records.shifts.save({ mode: 'end', id: 'historical', at: new Date('2026-12-08T08:00:00.000Z') });
+  clock = new Date(clock.getTime() + 60_000);
   await records.shifts.save({ mode: 'start', id: 'without-gps', at: new Date('2026-12-08T09:00:00.000Z'), payroll });
   await records.shifts.save({ mode: 'end', id: 'without-gps', at: now() });
   const { records: saved } = await createLocalRepositories(local, now).shifts.load();

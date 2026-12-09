@@ -52,6 +52,9 @@ export function validShift(value: unknown): value is Shift {
     (value.endedAt === null || (iso(value.endedAt) && value.endedAt > value.startedAt)) &&
     (value.payroll === undefined || (validPayroll(value.payroll) && (value.currency === undefined || value.currency === value.payroll.currency) && (!value.payroll.monthly ||
       (workDate(Date.parse(value.startedAt)) >= value.payroll.monthly.start && workDate(Date.parse(value.startedAt)) <= value.payroll.monthly.end)))) &&
+    (value.closedAt === undefined || (iso(value.closedAt) && value.endedAt !== null)) &&
+    (value.extensions === undefined || (Array.isArray(value.extensions) && value.extensions.every(entry =>
+      object(entry) && iso(entry.previousEnd) && iso(entry.newEnd) && iso(entry.editedAt) && entry.newEnd > entry.previousEnd))) &&
     (value.workplaceSnapshot === undefined || validWorkplaceSnapshot(value.workplaceSnapshot));
 }
 

@@ -34,45 +34,54 @@ interface RecordStorageOptions<T extends RecordMetadata> {
   canBeActive?: (value: unknown) => boolean;
 }
 
+const storageQueues = new WeakMap<KeyValue, Map<string, ReturnType<typeof serialQueue>>>();
+
 export function recordStorage<T extends RecordMetadata>({
   storage, key, loadLegacy, validate, canBeActive = () => false,
 }: RecordStorageOptions<T>) {
-  const run = serialQueue();
+  let queues = storageQueues.get(storage);
+  if (!queues) storageQueues.set(storage, queues = new Map());
+  const run = queues.get(key) ?? serialQueue();
+  queues.set(key, run);
 
-  async function write(data: Records<T>) {
+  async function write(data: Records<T>, expected: string | null) {
     if (!data.records.every(validate) || !data.recovery.every(validIssue)) {
       throw new Error('Yozuvni saqlashdan oldin tekshirib bo‘lmadi.');
     }
-    await storage.set(key, JSON.stringify({ schemaVersion: 1, ...data }));
+    const value = JSON.stringify({ schemaVersion: 1, ...data });
+    if (storage.compareAndSet) {
+      if (!await storage.compareAndSet(key, expected, value)) throw new Error('Yozuv o‘zgargan. Qayta urinib ko‘ring.');
+    } else await storage.set(key, value);
+    return value;
   }
 
   async function read() {
     const raw = await storage.get(key);
     if (raw === null) {
       const data = await loadLegacy();
-      await write(data);
-      return { data, writable: true };
+      return { data, raw: await write(data, null), writable: true as const };
     }
     const value = parse(raw);
     if (!object(value) || value.schemaVersion !== 1 || !Array.isArray(value.records) || !Array.isArray(value.recovery)) {
       return {
         data: { records: [], recovery: [issue(key, raw, 'Saqlash formati buzilgan yoki versiyasi noma’lum.', canBeActive(value))] },
-        writable: false,
+        writable: false as const,
       };
     }
     const rows = validateRows(key, value.records, validate, canBeActive);
     const recovery = value.recovery.map((item: unknown) =>
       validIssue(item) ? item : issue(key, item, 'Tiklash yozuvi noto‘g‘ri.', canBeActive(item)));
-    return { data: { records: rows.records, recovery: [...recovery, ...rows.recovery] }, writable: true };
+    return { data: { records: rows.records, recovery: [...recovery, ...rows.recovery] }, raw, writable: true as const };
   }
 
   return {
     load: () => run(async () => (await read()).data),
     update: (apply: (data: Records<T>) => Records<T> | Promise<Records<T>>) => run(async () => {
-      const { data, writable } = await read();
+      const saved = await read();
+      const { data, writable } = saved;
       if (!writable) throw new Error('Saqlash formati tiklashni talab qiladi. Asl ma’lumot saqlandi.');
       const updated = await apply(data);
-      if (updated !== data) await write(updated);
+      if (updated !== data) await write(updated, saved.raw);
       return updated;
     }),
   };

@@ -1,3 +1,4 @@
+import { requireVerifiedEmail } from './session-policy';
 import { createHash } from 'node:crypto';
 import { getFirestore, Timestamp, FieldValue } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
@@ -37,6 +38,7 @@ export function effectiveTier(snapshot: FirebaseFirestore.DocumentData | undefin
 
 export const getBillingEntitlement = onCall(opts, async request => {
   if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required.');
+  requireVerifiedEmail(request.auth);
   const uid = request.auth.uid;
   const project = process.env.GCLOUD_PROJECT ?? process.env.GOOGLE_CLOUD_PROJECT;
   if (!project) throw new HttpsError('failed-precondition', 'Project unavailable.');

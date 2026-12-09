@@ -1,5 +1,5 @@
 import { Modal } from 'react-native';
-import { useEffect, useMemo, useState, type PropsWithChildren } from 'react';
+import { useEffect, useMemo, useRef, useState, type PropsWithChildren } from 'react';
 import { Button, Screen, StateCard } from '@/components/ui/primitives';
 import { gpsEnabled } from '@/config/location';
 import { createScopedWorkData, type WorkData } from '@/data/state';
@@ -7,6 +7,7 @@ import { StorageRuntimeError, storageCode, withStorageDeadline, type StorageCode
 import { accountStoragePrefix } from '@/data/storage/scoped';
 import { useI18n } from '@/localization/preferences';
 import { authSession, useAuth } from '@/services/auth';
+import { canUseCloud } from '@/services/auth/session';
 import { PayrollContext, PayrollEditContext } from './context';
 import { RenderBoundary } from './render-boundary';
 import { SetupWizard } from './setup';
@@ -27,9 +28,15 @@ function ScopeGate({ children, onSettled, booted }: PropsWithChildren<{ onSettle
   const [editing, edit] = useState<WorkData>();
   const [attempt, retry] = useState(0);
   const [result, setResult] = useState<{ welcome: boolean; existing: boolean; setup: SetupState }>();
+  const [skipTransfer, setSkipTransfer] = useState(false);
+  const [transferring, setTransferring] = useState(false);
+  const [transferError, setTransferError] = useState(false);
+  const transferLock = useRef(false);
+  const [guestPolicy, setGuestPolicy] = useState<SetupState['policy']>();
   const [failed, fail] = useState<StorageCode>();
   const account = useMemo(() => auth.user ? { uid: auth.user.uid, projectId: auth.user.projectId } : null, [auth.user]);
-  const work = useMemo(() => createScopedWorkData(account), [account]);
+  const cloudAllowed = canUseCloud(auth.user);
+  const work = useMemo(() => createScopedWorkData(account, undefined, undefined, cloudAllowed), [account, cloudAllowed]);
 
   useEffect(() => {
     if (auth.mode === 'restoring' || auth.mode === 'signing-out') return;
@@ -49,6 +56,10 @@ function ScopeGate({ children, onSettled, booted }: PropsWithChildren<{ onSettle
         hasExistingRecords([shifts, advances, { records: [], recovery: settings.recovery }], settings.current.updatedAt)
       ));
       if (auth.mode === 'choose' && guest) { authSession.continueAsGuest(); return; }
+      if (account && !setup.policy && !existing) {
+        const guestSetup = await personalSetup.load(null).catch(() => null);
+        if (active) setGuestPolicy(guestSetup?.policy);
+      }
       let saved = setup;
       if (auth.mode !== 'choose') {
         if (existing && !setup.completed) saved = { ...setup, completed: true };
@@ -73,6 +84,28 @@ function ScopeGate({ children, onSettled, booted }: PropsWithChildren<{ onSettle
     setResult({ ...result, welcome: true });
   }} /></RenderBoundary>;
   const needsSetup = auth.mode !== 'choose' && needsPersonalSetup(result.setup, result.existing);
+  if (needsSetup && account && guestPolicy && !skipTransfer) {
+    const sameUser = () => {
+      const user = authSession.getSnapshot().user;
+      return user?.uid === account.uid && user.projectId === account.projectId;
+    };
+    return <Screen>
+      <StateCard error={transferError ? t('authImportFailed') : ''} />
+      <Button tone="primary" label={t('authImportGuest')} busy={transferring} onPress={() => {
+        if (transferLock.current) return;
+        transferLock.current = true;
+        setTransferring(true); setTransferError(false);
+        void (async () => {
+          const plan = await work.guestTransfer();
+          await work.transferGuest(plan, sameUser, guestPolicy);
+          if (!sameUser()) return;
+          const setup = await personalSetup.load(account);
+          if (sameUser()) setResult(previous => previous ? { ...previous, setup } : previous);
+        })().catch(() => setTransferError(true)).finally(() => { transferLock.current = false; setTransferring(false); });
+      }} />
+      <Button label={t('cancel')} disabled={transferring} onPress={() => setSkipTransfer(true)} />
+    </Screen>;
+  }
   const wizard = needsSetup || editing ? <SetupWizard value={result.setup} name={auth.user?.displayName} work={editing ?? work}
     close={editing ? () => edit(undefined) : undefined} save={async setup => {
       const current = authSession.getSnapshot();

@@ -6,13 +6,19 @@ const adminRequire = createRequire(require('node:path').resolve('functions/packa
 const base = 'http://127.0.0.1:5001/demo-ishhisob/us-central1/';
 const authUrl = 'http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signUp?key=demo';
 
-async function user() {
+async function user(verified = true) {
   const credentials = { email: 'test-' + require('node:crypto').randomUUID() + '@example.test', password: 'emulator-only-password' };
   const response = await fetch(authUrl, { method: 'POST', headers: {'content-type':'application/json'},
     body: JSON.stringify({...credentials,returnSecureToken:true}) });
   const value = await response.json();
   assert.ok(value.idToken);
-  return { ...value, credentials };
+  if (!verified) return { ...value, credentials };
+  const { getApps, initializeApp } = adminRequire('firebase-admin/app');
+  const { getAuth } = adminRequire('firebase-admin/auth');
+  const app = getApps().find(item => item.name === 'verified-fixtures') ??
+    initializeApp({ projectId: 'demo-ishhisob' }, 'verified-fixtures');
+  await getAuth(app).updateUser(value.localId, { emailVerified: true });
+  return { ...await reauthenticate({ credentials }), credentials };
 }
 
 async function reauthenticate(actor) {
@@ -35,6 +41,13 @@ async function call(name, actor, data) {
 test('callables enforce UID, idempotency, revisions, computed earnings, locks and receipts', {timeout: 60000}, async () => {
   assert.match(process.env.FIRESTORE_EMULATOR_HOST ?? '', /^(127[.]0[.]0[.]1|localhost):[0-9]+$/);
   assert.equal((await call('provisionPersonal', null, {})).status, 401);
+  const unverified = await user(false);
+  assert.equal((await call('provisionPersonal', unverified, {})).status, 403);
+  const reset = await fetch(authUrl.replace('accounts:signUp', 'accounts:sendOobCode'), {
+    method: 'POST', headers: {'content-type':'application/json'},
+    body: JSON.stringify({ requestType: 'PASSWORD_RESET', email: unverified.credentials.email }),
+  });
+  assert.equal(reset.status, 200);
   const alice = await user();
   const bob = await user();
   assert.equal((await call('provisionPersonal', bob, {})).status, 200);
@@ -61,9 +74,18 @@ test('callables enforce UID, idempotency, revisions, computed earnings, locks an
   const finish = {...shift,operationId:'close-shift',expectedRevision:1,
     payload:{...shift.payload,endedAt:end.toISOString(),earnings:999999}};
   assert.equal((await call('mutateWork', alice, finish)).result.kind, 'applied');
+  const second = {...shift,id:'shift-after-close',operationId:'after-close',
+    payload:{...shift.payload, startedAt:new Date().toISOString(), workplaceSnapshot:null}};
+  assert.equal((await call('mutateWork', alice, second)).result.reason, 'shift-cooldown');
+  const extension = {...finish, operationId:'extend-shift', expectedRevision:2, payload:{
+    ...finish.payload, expectedEnd:end.toISOString(), endedAt:new Date(end.getTime() + 500).toISOString(),
+  }};
+  assert.equal((await call('mutateWork', alice, extension)).result.revision, 3);
+  assert.equal((await call('mutateWork', alice, extension)).result.revision, 3);
   const snapshot = await call('fetchWork', alice, {accountId,collection:'shifts',after:null});
   assert.equal(snapshot.result.rows[0].subjectUid, alice.localId);
-  assert.equal(snapshot.result.rows[0].earnings, 417);
+  assert.equal(snapshot.result.rows[0].earnings, 420);
+  assert.equal(snapshot.result.rows[0].extensions.length, 1);
   assert.equal((await call('mutateWork', alice, {...finish,operationId:'stale',expectedRevision:1})).result.reason, 'revision');
   const { businessDay } = adminRequire('./lib/policy.js');
   const selectedDate = businessDay(date);

@@ -26,7 +26,19 @@ async function getStore(key: string): Promise<KeyValue> {
 }
 
 export const localStorage: KeyValue = {
+  async transaction(operation) {
+    const store = await getStore('ishhisob:transaction');
+    if (!store.transaction) throw new StorageRuntimeError('SQLCIPHER_BUILD');
+    return store.transaction(operation);
+  },
   get: async key => (await getStore(key)).get(key),
   set: async (key, value) => (await getStore(key)).set(key, value),
   remove: async key => (await getStore(key)).remove(key),
+  async compareAndSet(key, expected, value) {
+    const store = await getStore(key);
+    if (store.compareAndSet) return store.compareAndSet(key, expected, value);
+    if (await store.get(key) !== expected) return false;
+    await store.set(key, value);
+    return true;
+  },
 };

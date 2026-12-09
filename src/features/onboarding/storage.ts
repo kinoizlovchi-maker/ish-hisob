@@ -48,6 +48,24 @@ export function setupRepository(storage: KeyValue) {
           typeof draft.amount !== 'string' || draft.amount.length > 24)) throw new StorageRuntimeError('SETUP_FORMAT');
       return value as unknown as SetupState;
     },
+    async importPolicy(account: AccountIdentity, policy: PayrollPolicy) {
+      const storageKey = key(account);
+      const raw = await storage.get(storageKey);
+      const setup: SetupState = { version: 1, completed: true, policy };
+      if (raw !== null) {
+        const existing = parse(raw);
+        if (object(existing) && existing.version === 1 && existing.completed === true &&
+            JSON.stringify(existing.policy) === JSON.stringify(policy)) return setup;
+        if (!object(existing) || existing.version !== 1 || existing.policy !== undefined || existing.completed !== undefined) {
+          throw new StorageRuntimeError('SETUP_FORMAT');
+        }
+      }
+      const next = JSON.stringify(setup);
+      if (storage.compareAndSet) {
+        if (!await storage.compareAndSet(storageKey, raw, next)) throw new Error('Setup changed.');
+      } else await storage.set(storageKey, next);
+      return setup;
+    },
     save: (account: AccountIdentity | null, value: SetupState) => storage.set(key(account), JSON.stringify(value)),
   };
 }

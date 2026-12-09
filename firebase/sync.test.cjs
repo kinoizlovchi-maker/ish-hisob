@@ -185,6 +185,40 @@ test('guest transfer is repeatable and original scope stays intact', async () =>
   assert.equal((await different.advances.refresh()).records.length, 0);
 });
 
+test('offline guest import rolls back ledger and payroll policy together on failure', async () => {
+  const { localStorage } = require('../src/data/storage/asyncStorage');
+  const { setupRepository, initialDraft } = require('../src/features/onboarding/storage');
+  const policy = { ...initialDraft, amount: 25000 };
+  await createScopedWorkData(null).saveAdvance({ mode: 'add', id: 'atomic-source', amount: '900', note: '' });
+  const account = { projectId: 'demo-ishhisob', uid: 'import-atomic' };
+  const target = createScopedWorkData(account, undefined, undefined, false);
+  const plan = await target.guestTransfer();
+  let fail = true;
+  localStorage.transaction = async action => {
+    const copy = new Map(financial);
+    const result = await action({
+      get: async key => copy.get(key) ?? null,
+      set: async (key, value) => {
+        if (fail && key.endsWith('personal-setup.v1')) throw new Error('Injected storage failure');
+        copy.set(key, value);
+      },
+      remove: async key => copy.delete(key),
+    });
+    for (const [key, value] of copy) financial.set(key, value);
+    return result;
+  };
+  try {
+    await assert.rejects(target.transferGuest(plan, () => true, policy), /Injected/);
+    assert.equal((await target.advances.refresh()).records.length, 0);
+    assert.equal((await setupRepository(localStorage).load(account)).policy, undefined);
+    fail = false;
+    await target.transferGuest(plan, () => true, policy);
+    await target.transferGuest(plan, () => true, policy);
+    assert.ok((await target.advances.refresh()).records.some(row => row.id === 'guest-atomic-source'));
+    assert.equal((await setupRepository(localStorage).load(account)).policy.amount, 25000);
+  } finally { delete localStorage.transaction; }
+});
+
 test('GPS radius, accuracy, age, mock and summary privacy', () => {
   const now = Date.now();
   const sample = { timestamp: now, coords: { latitude: 41, longitude: 69, accuracy: 4 }, mocked: false };

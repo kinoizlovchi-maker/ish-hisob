@@ -114,6 +114,25 @@ function database() {
 }
 
 export const encryptedStorage: KeyValue = {
+  transaction: operation => run(async () => {
+    const db = await database();
+    let result: Awaited<ReturnType<typeof operation>> | undefined;
+    await db.withTransactionAsync(async () => {
+      result = await operation({
+        get: async key => (await db.getFirstAsync<{ value: string }>('SELECT value FROM kv WHERE key = ?', key))?.value ?? null,
+        set: async (key, value) => { await db.runAsync('INSERT OR REPLACE INTO kv(key, value) VALUES (?, ?)', key, value); },
+        remove: async key => { await db.runAsync('DELETE FROM kv WHERE key = ?', key); },
+      });
+    });
+    return result as Awaited<ReturnType<typeof operation>>;
+  }),
+  compareAndSet: (key, expected, value) => run(async () => {
+    const db = await database();
+    const result = expected === null
+      ? await db.runAsync('INSERT OR IGNORE INTO kv(key, value) VALUES (?, ?)', key, value)
+      : await db.runAsync('UPDATE kv SET value = ? WHERE key = ? AND value = ?', value, key, expected);
+    return result.changes === 1;
+  }),
   get: key => run(async () => (await (await database()).getFirstAsync<{ value: string }>('SELECT value FROM kv WHERE key = ?', key))?.value ?? null),
   set: (key, value) => run(async () => { await (await database()).runAsync('INSERT OR REPLACE INTO kv(key, value) VALUES (?, ?)', key, value); }),
   remove: key => run(async () => { await (await database()).runAsync('DELETE FROM kv WHERE key = ?', key); }),

@@ -10,7 +10,9 @@ import { deletionReceiptId } from './deletion';
 export { getBillingEntitlement } from './entitlements';
 export { createOrganization, inviteEmployee, acceptEmployeeInvite, transferOrganization, readOrganizationPage } from './business';
 export { getDeletionStatus, accountDeletionWorker } from './deletion';
-import { bad, businessDay, dateTime, finite, id, integer, object, operation, payrollPeriod, RADIUS, RATE, ZONE } from './policy';
+import { bad, businessDay, dateTime, finite, id, integer, object, operation, payrollPeriod, RADIUS, RATE, ZONE, shiftsOverlap } from './policy';
+import { requireVerifiedEmail } from './session-policy';
+import { SHIFT_COOLDOWN_MS } from './shift-rules';
 import { entities, type JsonRecord, type MutationResult, type ReadCollection } from './protocol';
 
 initializeApp();
@@ -31,6 +33,7 @@ function canonical(value: unknown): unknown {
 
 function signer(request: CallableRequest<unknown>) {
   if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required.');
+  requireVerifiedEmail(request.auth);
   return request.auth;
 }
 
@@ -124,6 +127,20 @@ export const setOrganizationMembership = onCall(callableOptions, async (request)
   });
 });
 
+async function checkShiftOverlap(tx: Transaction, root: DocumentReference, uid: string, start: Date, end: Date | null, excludeId: string | null): Promise<{ type: 'active' | 'completed'; shiftId: string } | null> {
+  const shiftsSnap = await tx.get(root.collection('shifts').where('subjectUid', '==', uid));
+  for (const doc of shiftsSnap.docs) {
+    const shift = doc.data();
+    if (doc.id === excludeId) continue;
+    const shiftStart = shift.startedAt instanceof Timestamp ? shift.startedAt.toDate() : new Date(shift.startedAt);
+    const shiftEnd = shift.endedAt instanceof Timestamp ? shift.endedAt.toDate() : (shift.endedAt ? new Date(shift.endedAt) : null);
+    if (shiftsOverlap(start, end, shiftStart, shiftEnd)) {
+      return { type: shift.endedAt ? 'completed' : 'active', shiftId: shift.id };
+    }
+  }
+  return null;
+}
+
 export const mutateWork = onCall(callableOptions, async (request): Promise<MutationResult> => {
   const auth = signer(request);
   const uid = id(auth.uid);
@@ -168,7 +185,6 @@ export const mutateWork = onCall(callableOptions, async (request): Promise<Mutat
     let values: JsonRecord = {};
     let activeLock: DocumentReference | undefined;
     let activeAction: 'open' | 'close' | undefined;
-    let dayLock: DocumentReference | undefined;
 
     if (op.action === 'approve' || op.action === 'reject') {
       if (!previous || (op.entity === 'shifts' && !previous.endedAt)) return conflict('not-ready');
@@ -215,7 +231,9 @@ export const mutateWork = onCall(callableOptions, async (request): Promise<Mutat
       }
     } else {
       if (op.action !== 'put') return bad('Invalid shift operation.');
-      if (previous?.endedAt) return conflict('shift-closed');
+      const extending = previous?.endedAt instanceof Timestamp;
+      if (extending && op.payload.expectedEnd !== previous.endedAt.toDate().toISOString()) return conflict('shift-closed');
+      if (!extending && op.payload.expectedEnd !== undefined) return conflict('shift-state');
       const start = dateTime(op.payload.startedAt);
       const end = op.payload.endedAt === null ? null : dateTime(op.payload.endedAt);
       if (start.getTime() > now.getTime() + 5_000 || (end && (end <= start || end.getTime() > now.getTime() + 5_000))) {
@@ -230,13 +248,11 @@ export const mutateWork = onCall(callableOptions, async (request): Promise<Mutat
       activeLock = root.collection('_activeShifts').doc(uid);
       const active = (await tx.get(activeLock)).data();
       if (!previous) {
-        if (!snapshot) {
-          dayLock = root.collection('_shiftDays').doc(uid + '_' + businessDay(start));
-          if ((await tx.get(dayLock)).exists) return conflict('shift-day-in-use');
-        }
         if (!imported) {
-          if (end || active) return conflict('active-shift');
-          if (!snapshot || op.payload.workplaceSnapshot !== null) {
+          if (end || active?.id) return conflict('active-shift');
+          if (businessDay(start) !== businessDay(now) || start > now) return conflict('shift-date');
+          if (active?.closedAt instanceof Timestamp && now.getTime() < active.closedAt.toMillis() + SHIFT_COOLDOWN_MS) return conflict('shift-cooldown');
+          if (!personal || op.payload.workplaceSnapshot !== null) {
             const proof = object(op.payload.workplaceSnapshot);
             const locationId = id(proof.workplaceId);
             if (settings?.workplaceId !== locationId) return conflict('workplace-changed');
@@ -252,11 +268,32 @@ export const mutateWork = onCall(callableOptions, async (request): Promise<Mutat
             values.workplaceSnapshot = { workplaceId: locationId, radius: RADIUS, sampledAt: sampled.toISOString(),
               checkedAt: checked.toISOString(), accuracy: proof.accuracy, distance: proof.distance, mocked: proof.mocked };
           }
+          const overlap = await checkShiftOverlap(tx, root, uid, start, end, null);
+          if (overlap) {
+            if (overlap.type === 'active') return conflict('active-shift');
+            if (overlap.type === 'completed') return { kind: 'conflict', revision: oldRevision, reason: 'shift-overlap-completed' };
+          }
           activeAction = 'open';
         }
+        if (imported && await checkShiftOverlap(tx, root, uid, start, end, null)) return conflict('shift-overlap-completed');
       } else {
-        if (!end || active?.id !== op.id || previous.startedAt?.toMillis() !== start.getTime()) return conflict('shift-state');
-        activeAction = 'close';
+        if (!end || previous.startedAt?.toMillis() !== start.getTime()) return conflict('shift-state');
+        if (end > now) return conflict('shift-date');
+        if (extending) {
+          if (businessDay(start) !== businessDay(now) || end.getTime() <= previous.endedAt.toMillis()) return conflict('shift-date');
+          values.extensions = [...(Array.isArray(previous.extensions) ? previous.extensions : []), {
+            previousEnd: previous.endedAt, newEnd: Timestamp.fromDate(end), editedAt: Timestamp.fromDate(now),
+          }];
+        } else {
+          if (active?.id !== op.id) return conflict('shift-state');
+          values.closedAt = Timestamp.fromDate(now);
+        }
+        const overlap = await checkShiftOverlap(tx, root, uid, start, end, op.id);
+        if (overlap) {
+          if (overlap.type === 'active') return conflict('active-shift');
+          if (overlap.type === 'completed') return { kind: 'conflict', revision: oldRevision, reason: 'shift-overlap-completed' };
+        }
+        if (!extending) activeAction = 'close';
       }
       const hourlyRate = previous?.hourlyRate ?? RATE;
       if (op.payload.hourlyRate !== hourlyRate) return conflict('rate-changed');
@@ -272,15 +309,17 @@ export const mutateWork = onCall(callableOptions, async (request): Promise<Mutat
     const revision = oldRevision + 1;
     tx.set(ref, { currency: previous?.currency ?? 'UZS', ...values, id: op.id, accountId: root.id, schemaVersion: 1, revision, timeZone: ZONE,
       createdAt: previous?.createdAt ?? stamp(), updatedAt: stamp() }, { merge: true });
-    if (dayLock) tx.create(dayLock, { id: op.id });
-    if (activeLock && activeAction === 'open') tx.create(activeLock, { id: op.id });
-    if (activeLock && activeAction === 'close') tx.delete(activeLock);
+    if (activeLock && activeAction === 'open') tx.set(activeLock, { id: op.id });
+    if (activeLock && activeAction === 'close') tx.set(activeLock, { id: null, closedAt: Timestamp.fromDate(now) });
     if (op.entity === 'workplaces') {
       tx.set(settingsRef, { workplaceId: op.id, revision: (settings?.revision ?? 0) + 1, updatedAt: stamp() }, { merge: true });
     }
     tx.create(receipt, { fingerprint, revision, createdAt: stamp() });
     audit(tx, root, receiptId, { actorUid: uid, subjectUid: previous?.subjectUid ?? uid,
-      entityId: op.id, collection: op.entity, action: op.action, operationId: op.operationId, entityRevision: revision });
+      entityId: op.id, collection: op.entity, action: op.action, operationId: op.operationId, entityRevision: revision,
+      ...(op.entity === 'shifts' && typeof op.payload.expectedEnd === 'string' ? {
+        previousEnd: previous?.endedAt, newEnd: values.endedAt,
+      } : {}) });
     return { kind: 'applied', revision };
   });
 });

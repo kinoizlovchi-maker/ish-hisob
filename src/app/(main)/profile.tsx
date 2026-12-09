@@ -57,6 +57,7 @@ export default function ProfileScreen() {
   const [error, setError] = useState('');
   const [modalError, setModalError] = useState('');
   const [deletionPending, setDeletionPending] = useState(false);
+  const [deletionPassword, setDeletionPassword] = useState('');
   const lock = useRef(false);
   const locationDraft = useRef<{ id: string; input: WorkplaceInput }>(undefined);
   const current = workplace.data?.current;
@@ -85,6 +86,7 @@ export default function ProfileScreen() {
 
   function open(kind: ModalKind) {
     setModalError('');
+    setDeletionPassword('');
     setModal(kind);
   }
 
@@ -136,7 +138,8 @@ export default function ProfileScreen() {
   function deleteAccount() {
     void run(async () => {
       if (!user || !data.sync) { setModalError(t('cloudDisabled')); return; }
-      const result = await requestDeletionWithReauthentication(user);
+      const result = await requestDeletionWithReauthentication(user, deletionPassword || undefined)
+        .finally(() => setDeletionPassword(''));
       if (result === 'pending-review' && sameUser()) {
         setDeletionPending(true);
         setModal(undefined);
@@ -163,14 +166,25 @@ export default function ProfileScreen() {
           </View>
         </View>
         {user ? <>
+          <ThemedText type="smallBold">{t('authRegistered')} · {user.providers?.join(', ')}</ThemedText>
+          {user.providers?.includes('password') ? <>
+            <ThemedText>{t(user.emailVerified ? 'authVerified' : 'authVerify')}</ThemedText>
+            {!user.emailVerified ? <>
+              <Button label={t('authRefresh')} disabled={auth.busy} onPress={() => void authSession.refreshVerification()} />
+              <Button label={t('authResend')} disabled={auth.busy} onPress={() => {
+                void authSession.resendVerification().then(sent => { if (sent) setNotice(t('authResent')); });
+              }} />
+            </> : null}
+          </> : null}
           <ThemedText type="small" themeColor="textSecondary" selectable>UID · {user.uid}</ThemedText>
           {!organization ? <Button label={t('importGuest')} disabled={busy} onPress={importGuest} /> : null}
           {authSession.appleAvailable() ? <Button label={t('linkApple')} disabled={busy} onPress={() => {
             void run(async () => { if (await authSession.linkApple()) setNotice(t('saved')); });
           }} /> : null}
           <Button tone="destructive" label={t('logOut')} disabled={busy} onPress={() => { if (user) selectOrganization(user); void authSession.signOut(); }} />
-        </> : auth.available && (authSession.googleAvailable() || authSession.appleAvailable()) ? <Button tone="primary" label={t(authSession.googleAvailable() ? 'google' : 'apple')} onPress={() => router.push({ pathname: '/login', params: { intent: 'account' } })} />
+        </> : auth.available && (authSession.emailAvailable() || authSession.googleAvailable() || authSession.appleAvailable()) ? <Button tone="primary" label={t('authRegister')} onPress={() => router.push({ pathname: '/login', params: { intent: 'account' } })} />
           : <ThemedText type="small" themeColor="textSecondary">{t('noFirebase')}</ThemedText>}
+        {!user ? <ThemedText type="small">{t('authProtect')}</ThemedText> : null}
         {auth.error ? <StateCard error={language === 'uz' ? auth.error : t('workError')} /> : null}
       </Panel>
       <FirebaseDiagnostics key={user?.uid ?? 'guest'} />
@@ -273,7 +287,10 @@ export default function ProfileScreen() {
         </> : <>
           <ThemedText type="small">{t('deletionConfirm')}</ThemedText>
           <ThemedText type="small" themeColor="textSecondary">{t('billingSeparate')}</ThemedText>
-          {data.sync && !deletionPending ? <Button tone="destructive" label={t('confirm')} busy={busy} onPress={deleteAccount} /> :
+          {data.sync && user?.providers?.includes('password') ? <Field label={t('authPassword')} value={deletionPassword}
+            onChangeText={setDeletionPassword} secureTextEntry editable={!busy} /> : null}
+          {data.sync && !deletionPending ? <Button tone="destructive" label={t('confirm')} busy={busy}
+            disabled={user?.providers?.includes('password') && !deletionPassword} onPress={deleteAccount} /> :
             <ThemedText type="small" themeColor="textSecondary">{t(deletionPending ? 'pendingReview' : 'cloudDisabled')}</ThemedText>}
         </>}
       </Sheet> : null}

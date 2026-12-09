@@ -1,3 +1,4 @@
+import { intervalsOverlap } from './shift-rules';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { entities, type Entity, type JsonRecord, type Operation } from './protocol';
 
@@ -63,4 +64,10 @@ export function payrollPeriod(day: string, payday: number) {
   const previous = deadline(offset - 1);
   previous.setUTCDate(previous.getUTCDate() + 1);
   return [previous.toISOString().slice(0, 10), deadline(offset).toISOString().slice(0, 10)] as const;
+}
+
+export function shiftsOverlap(aStart: Date, aEnd: Date | null, bStart: Date, bEnd: Date | null): boolean {
+  const aEndTime = aEnd?.getTime() ?? Infinity;
+  const bEndTime = bEnd?.getTime() ?? Infinity;
+  return intervalsOverlap(aStart.getTime(), aEndTime, bStart.getTime(), bEndTime);
 }

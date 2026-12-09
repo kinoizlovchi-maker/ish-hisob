@@ -23,7 +23,7 @@ export function createProjection(data: LocalWorkData, local: CloudLocal & WorkRe
           if (!shift || (job.payload.startedAt !== undefined && shift.startedAt !== job.payload.startedAt) ||
               (!isStart && shift.endedAt !== job.payload.endedAt)) return null;
           return { startedAt: shift.startedAt, endedAt: isStart ? null : shift.endedAt, hourlyRate: shift.hourlyRate,
-            workplaceSnapshot: shift.workplaceSnapshot ?? null, ...(shift.payroll ? { payroll: shift.payroll } : {}), imported: job.payload.imported === true };
+            workplaceSnapshot: shift.workplaceSnapshot ?? null, ...(typeof job.payload.expectedEnd === 'string' ? { expectedEnd: job.payload.expectedEnd } : {}), ...(shift.payroll ? { payroll: shift.payroll } : {}), imported: job.payload.imported === true };
         }
         case 'advances': {
           const state = await local.advances.load();

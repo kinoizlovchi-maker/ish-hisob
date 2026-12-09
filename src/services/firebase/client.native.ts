@@ -1,3 +1,4 @@
+import { canUseCloud } from '@/services/auth/session';
 import { authSession } from '@/services/auth';
 import type { DocumentData, QueryDocumentSnapshot } from '@react-native-firebase/firestore';
 import type { FirebaseConfig } from '@/config/firebase';
@@ -16,7 +17,7 @@ export async function openFirebaseReader(config: Extract<FirebaseConfig, { statu
   const uid = expectedUid ?? session.currentUser?.uid;
   function assertSession() {
     const user = authSession.getSnapshot().user;
-    if (!uid || session.currentUser?.uid !== uid || user?.uid !== uid || user.projectId !== config.projectId) {
+    if (!canUseCloud(user) || !uid || session.currentUser?.uid !== uid || user?.uid !== uid || user.projectId !== config.projectId) {
       throw new FirebaseFoundationError('unauthenticated', 'Firebase sessiyasi o‘zgardi.');
     }
   }

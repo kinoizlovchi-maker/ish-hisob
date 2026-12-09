@@ -41,7 +41,8 @@ export interface Records<T> {
 
 export type ShiftChange =
   | { mode: 'start'; id: string; at: Date; workplaceSnapshot?: WorkplaceSnapshot; payroll?: PayrollSnapshot }
-  | { mode: 'end'; id: string; at: Date };
+  | { mode: 'end'; id: string; at: Date }
+  | { mode: 'extend'; id: string; at: Date; expectedEnd: string };
 
 export type AdvanceChange =
   | { mode: 'add' | 'edit'; id: string; amount: string; note: string; date?: string; currency?: Currency; startDay?: number }

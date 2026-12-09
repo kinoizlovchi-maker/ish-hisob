@@ -31,7 +31,17 @@ function harness({ legacy = [], existing = false, missingCipher = false } = {}) 
       return rows.has(key) ? { value: rows.get(key) } : null;
     },
     async execAsync(sql) { phases.push(sql.startsWith('PRAGMA key') ? 'key' : 'schema'); },
-    async runAsync(sql, key, value) {
+    async runAsync(sql, key, value, expected) {
+      if (sql.startsWith('INSERT OR IGNORE INTO kv')) {
+        if (rows.has(key)) return { changes: 0 };
+        rows.set(key, value);
+        return { changes: 1 };
+      }
+      if (sql.startsWith('UPDATE kv')) {
+        if (rows.get(value) !== expected) return { changes: 0 };
+        rows.set(value, key);
+        return { changes: 1 };
+      }
       if (sql.includes('INTO kv')) rows.set(key, value);
       if (sql.includes('INTO migration')) migrated = true;
     },
@@ -137,6 +147,15 @@ test('open failure is redacted and retry reuses the verified key', async t => {
   h.fail(false);
   assert.equal(await store.get(legacyKey), null);
   assert.deepEqual(h.stats(), { opened: 2, generated: 1, closed: 0 });
+});
+
+test('encrypted atomic writes reject stale value without overwriting it', async () => {
+  const store = harness().restart();
+  assert.equal(await store.compareAndSet(legacyKey, null, 'first'), true);
+  assert.equal(await store.compareAndSet(legacyKey, null, 'duplicate'), false);
+  assert.equal(await store.compareAndSet(legacyKey, 'first', 'second'), true);
+  assert.equal(await store.compareAndSet(legacyKey, 'first', 'stale'), false);
+  assert.equal(await store.get(legacyKey), 'second');
 });
 
 test('build without cipher closes the handle before key or schema statements', async t => {

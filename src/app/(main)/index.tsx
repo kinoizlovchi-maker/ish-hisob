@@ -18,7 +18,7 @@ import { Badge, Button, Field, IconButton, PageHeading, Panel, Screen, SectionTi
 import { ThemedText } from '@/components/themed-text';
 import { calendarDate, calendarParts, daysInMonth, workDate, workInstant, workTime } from '@/core/datetime';
 import { calendarMonth, summarizePayroll } from '@/core/payroll';
-import { activeShift, shiftStatus } from '@/core/shifts';
+import { activeShift, shiftStatus, ShiftOverlapError, shiftCooldownUntil, validateShiftStart } from '@/core/shifts';
 import { workplaceSnapshot } from '@/core/shifts/gps';
 import { canStartShift, gpsEnabled } from '@/config/location';
 import { useScopedWorkData } from '@/data/state/context';
@@ -31,6 +31,8 @@ import { getWorkplace } from '@/lib/workplaceStorage';
 import { useI18n } from '@/localization/preferences';
 import { useAuth } from '@/services/auth';
 import { readFreshLocation } from '@/services/location';
+import { ShiftStartButton, ShiftExtension } from '@/components/shift-actions';
+import type { Shift } from '@/types/shift';
 
 const weekdays = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'] as const;
 
@@ -74,6 +76,7 @@ function HomeScreen() {
   const records = shiftRecords ?? [];
   const active = activeShift(records);
   const status = shiftStatus(records, today);
+  const cooldownUntil = active ? 0 : shiftCooldownUntil(records);
   const ready = !!shifts.data && !!advances.data;
   const first = calendarDate(year, month, 1);
   const offset = (new Date(first + 'T12:00:00Z').getUTCDay() + 6) % 7;
@@ -87,7 +90,9 @@ function HomeScreen() {
   const [busy, setBusy] = useState(false);
   const [gpsChecking, setGpsChecking] = useState(false);
   const [formError, setFormError] = useState('');
+  const [conflictShift, setConflictShift] = useState<Shift | null>(null);
   const pending = useRef(false);
+  const [extension, setExtension] = useState<Shift | null>(null);
 
   function resetTime() {
     const now = new Date();
@@ -106,17 +111,18 @@ function HomeScreen() {
     setPicker(active ? { mode: 'end', id: active.id } : {mode: 'start', id: newRecordId()});
   }
 
-  async function confirmTime() {
+  async function confirmTime(fromNow = false) {
     if (!picker || pending.current) return;
     pending.current = true;
     setBusy(true);
     setFormError('');
     try {
-      if (modified && (!hours || !minutes || Number(hours) > 23 || Number(minutes) > 59)) { setFormError(t('badTime')); return; }
-      const selected = modified ? workInstant(workDate(initial), hours.padStart(2, '0') + ':' + minutes.padStart(2, '0')) : initial;
+      if (!fromNow && modified && (!hours || !minutes || Number(hours) > 23 || Number(minutes) > 59)) { setFormError(t('badTime')); return; }
+      const selected = fromNow ? new Date() : modified ? workInstant(workDate(initial), hours.padStart(2, '0') + ':' + minutes.padStart(2, '0')) : initial;
       if (selected.getTime() > Date.now()) throw new Error(t('dateFuture'));
       if (picker.mode === 'start') {
         if (!startAllowed) { setFormError(t('organizationGpsBlocked')); return; }
+        validateShiftStart(records, selected, new Date());
         const amount = policy?.method === 'variable' ? parseMinor(variable, currency) : undefined;
         if (amount === null) { setFormError(t('validAmount')); return; }
         const payroll = policy ? snapshotFor(policy, workDate(selected), amount) : undefined;
@@ -136,8 +142,13 @@ function HomeScreen() {
       }
       track(picker.mode === 'start' ? 'shift_started' : 'shift_completed');
       setPicker(null);
+      setConflictShift(null);
     } catch (error) {
-      setFormError(translateError(error));
+      if (!fromNow && picker.mode === 'start' && error instanceof ShiftOverlapError && error.shift.endedAt) {
+        setConflictShift(error.shift);
+      } else {
+        setFormError(translateError(error));
+      }
     } finally {
       pending.current = false;
       setGpsChecking(false);
@@ -181,8 +192,8 @@ function HomeScreen() {
           </View>
         </View> : null}
         {!active && !startAllowed ? <ThemedText type="small" themeColor="textSecondary">{t('organizationGpsBlocked')}</ThemedText> : null}
-        <Button tone="primary" onPress={openPicker} disabled={(!active && !startAllowed) || (!policy && status === 'completed') || !shifts.data || !!shifts.error}
-          label={t(active ? 'shiftEnd' : !policy && status === 'completed' ? 'shiftDone' : 'shiftStart')} />
+        <ShiftStartButton key={cooldownUntil} onPress={openPicker} disabled={(!active && !startAllowed) || !shifts.data || !!shifts.error}
+          until={cooldownUntil} label={t(active ? 'shiftEnd' : 'shiftStart')} />
       </Panel>
       <Panel>
         <View style={layout.row}><CalendarDays size={18} color={theme.accent} /><SectionTitle>{t('calendar')}</SectionTitle></View>
@@ -219,12 +230,12 @@ function HomeScreen() {
       </Panel>
       <Panel>
         <SectionTitle>{date(day, { dateStyle: 'long' })}</SectionTitle>
-        {indexed.get(day)?.length ? indexed.get(day)?.map(shift => <ShiftDetail key={shift.id} shift={shift} earnings={summarizePayroll(indexed.get(day) ?? [], [], { start: day, end: day }, shift.payroll?.currency).earningsByShift.get(shift.id)} />) :
+        {indexed.get(day)?.length ? indexed.get(day)?.map(shift => <View key={shift.id} style={layout.section}><ShiftDetail shift={shift} earnings={summarizePayroll(indexed.get(day) ?? [], [], { start: day, end: day }, shift.payroll?.currency).earningsByShift.get(shift.id)} />{!organization && shift.endedAt && day === today ? <Button label={t('extendShift')} onPress={() => setExtension(shift)} /> : null}</View>) :
           <ThemedText type="small" themeColor="textSecondary">{t('noShift')}</ThemedText>}
         {ready ? <ThemedText type="small" themeColor="textSecondary">{t('worked')} · {duration(summary.workedMs)}</ThemedText> : null}
       </Panel>
       <ShiftRecovery entries={shifts.data?.recovery ?? []} />
-      {picker ? (
+      {picker && !conflictShift ? (
         <Sheet title={t(picker.mode === 'start' ? 'startTime' : 'endTime')} busy={busy} onClose={() => setPicker(null)}>
           {picker.mode === 'start' && policy?.method === 'variable' ? <Field label={t('amount') + ' · ' + currency} value={variable}
             maxLength={20} keyboardType="decimal-pad" onChangeText={setVariable} /> : null}
@@ -240,6 +251,13 @@ function HomeScreen() {
           <Button label={t(gpsChecking ? 'gpsChecking' : 'save')} tone="primary" busy={busy} onPress={() => void confirmTime()} />
         </Sheet>
       ) : null}
+      {conflictShift?.endedAt ? <Sheet title={t('shiftConflictTitle')} busy={busy} onClose={() => { setConflictShift(null); setPicker(null); }}>
+        <ThemedText>{t('shiftOverlapPrompt').replace('{start}', workTime(Date.parse(conflictShift.startedAt))).replace('{end}', workTime(Date.parse(conflictShift.endedAt)))}</ThemedText>
+        <StateCard error={formError} />
+        <Button tone="primary" label={t('startFromNow')} busy={busy} onPress={() => void confirmTime(true)} />
+        <Button label={t('cancel')} disabled={busy} onPress={() => { setConflictShift(null); setPicker(null); }} />
+      </Sheet> : null}
+      {extension ? <ShiftExtension shift={extension} records={records} save={data.saveShift} close={() => setExtension(null)} /> : null}
     </Screen>
   );
 }

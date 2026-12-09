@@ -16,9 +16,12 @@ export function accountStoragePrefix(account: AccountIdentity) {
 
 export function scopeStorage(storage: KeyValue, prefix: string): KeyValue {
   const scoped = (key: string) => prefix + key.replaceAll(':', '.');
+  const compareAndSet = storage.compareAndSet?.bind(storage);
   return {
     get: (key) => storage.get(scoped(key)),
     set: (key, value) => storage.set(scoped(key), value),
     remove: (key) => storage.remove(scoped(key)),
+    ...(compareAndSet ? { compareAndSet: (key: string, expected: string | null, value: string) =>
+      compareAndSet(scoped(key), expected, value) } : {}),
   };
 }

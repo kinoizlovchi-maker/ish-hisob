@@ -91,11 +91,12 @@ module.exports = ({ config }) => {
     if (!oauthId.test(google.iosClientId ?? '')) issues.push('iOS CLIENT_ID');
     if (!scheme || scheme !== google.iosClientId?.split('.').reverse().join('.')) issues.push('iOS REVERSED_CLIENT_ID');
   }
-  if (issues.length) throw new Error('Missing or invalid Google OAuth configuration: ' + issues.join(', ') + '. Re-download the selected Firebase client files after saving Google Auth and the signing fingerprints.');
+  const googleEnabled = process.env.EXPO_PUBLIC_GOOGLE_AUTH_ENABLED !== 'false';
+  if (googleEnabled && issues.length) throw new Error('Missing or invalid Google OAuth configuration: ' + issues.join(', ') + '. Re-download the selected Firebase client files after saving Google Auth and the signing fingerprints.');
 
   return {
     ...config,
-    extra: { ...config.extra, firebaseGoogle: google },
+    extra: { ...config.extra, ...(googleEnabled ? { firebaseGoogle: google } : {}) },
     android: { ...config.android, ...(androidPath ? { googleServicesFile: androidPath } : {}) },
     ios: { ...config.ios, ...(iosPath ? { bundleIdentifier, googleServicesFile: iosPath } : {}), ...(apple ? { usesAppleSignIn: true } : {}) },
     plugins: [
@@ -106,7 +107,7 @@ module.exports = ({ config }) => {
       ...(apple ? ['expo-apple-authentication'] : []),
       ...(telemetry ? ['@react-native-firebase/analytics', '@react-native-firebase/crashlytics'] : []),
       ...(process.env.EXPO_PUBLIC_APP_CHECK_ENABLED === 'true' ? ['@react-native-firebase/app-check'] : []),
-      ['@react-native-google-signin/google-signin', { iosDependencyManager: 'spm' }],
+      ...(googleEnabled ? [['@react-native-google-signin/google-signin', { iosDependencyManager: 'spm' }]] : []),
       ['expo-build-properties', {
         ...(stage === 'development' && target !== 'ios' ? { android: { minSdkVersion: 24, kotlinVersion: '2.4.21' } } : {}),
         ios: { useFrameworks: 'dynamic' },

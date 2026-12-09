@@ -1,3 +1,4 @@
+import { canUseCloud } from '@/services/auth/session';
 import { authSession } from '@/services/auth';
 import type { FirebaseApp } from '@react-native-firebase/app';
 import { firebaseConfig } from '@/config/firebase';
@@ -38,7 +39,7 @@ export async function openNativeCaller(projectId: string, uid?: string): Promise
   const current = () => {
     if (uid === undefined) return true;
     const user = authSession.getSnapshot().user;
-    return user?.uid === uid && user.projectId === projectId && session.currentUser?.uid === uid;
+    return canUseCloud(user) && user?.uid === uid && user.projectId === projectId && session.currentUser?.uid === uid;
   };
   return async <T,>(name: string, data: unknown) => {
     if ((!uid && name !== 'getDeletionStatus') || !current()) throw new FirebaseFoundationError('unauthenticated', 'Firebase sessiyasi o‘zgardi.');

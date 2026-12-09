@@ -1,4 +1,7 @@
+import type { PayrollPolicy } from '@/core/payroll/policy';
+import { setupRepository } from '@/features/onboarding/storage';
 import { syncRequested } from '@/config/sync';
+import { findOverlappingShift } from '@/core/shifts';
 import { canStartShift, gpsEnabled } from '@/config/location';
 import { openSyncClient } from '@/services/firebase/syncClient';
 import type {
@@ -14,6 +17,7 @@ import { createSyncEngine } from '../sync/engine';
 import { createProjection } from '../sync/projection';
 import { createResource } from './resource';
 import { withStorageDeadline } from '../storage/runtime-error';
+
 
 export interface WorkRepositories {
   shifts: ShiftRepository;
@@ -39,7 +43,7 @@ export function createWorkData(repositories: WorkRepositories, coordinator: () =
     ]),
     saveShift: (change: ShiftChange) => shifts.mutate(() => capture({
       entity: 'shifts', id: change.id, action: 'put',
-      payload: change.mode === 'start' ? { startedAt: change.at.toISOString(), endedAt: null } : { endedAt: change.at.toISOString() },
+      payload: change.mode === 'start' ? { startedAt: change.at.toISOString(), endedAt: null } : { endedAt: change.at.toISOString(), ...(change.mode === 'extend' ? { expectedEnd: change.expectedEnd } : {}) },
     }, () => repositories.shifts.save(change))),
     saveAdvance: (change: AdvanceChange) => advances.mutate(() => capture({
       entity: 'advances', id: change.id, action: change.mode === 'remove' ? 'remove' : 'put',
@@ -86,7 +90,7 @@ export interface GuestTransfer {
   payday: number | null;
 }
 
-export function createScopedWorkData(account: AccountIdentity | null, organizationId?: string, onOrganizationDenied?: () => void) {
+export function createScopedWorkData(account: AccountIdentity | null, organizationId?: string, onOrganizationDenied?: () => void, cloudAllowed = true) {
   if (organizationId && (!account || !/^org_[A-Za-z0-9_-]{1,120}$/.test(organizationId))) throw new Error('Tashkilot identifikatori noto‘g‘ri.');
   const prefix = account ? accountStoragePrefix(account) + (organizationId ? organizationId + '.' : '') : '';
   let repositories = account ? accountRepositories.get(prefix) : guestRepositories;
@@ -97,7 +101,7 @@ export function createScopedWorkData(account: AccountIdentity | null, organizati
   const target = repositories;
   let sync: Sync | undefined;
   const data = createWorkData(target, () => sync);
-  if (account && syncRequested(account)) {
+  if (account && cloudAllowed && syncRequested(account)) {
     sync = createSyncEngine(scopeStorage(localStorage, prefix), organizationId ?? 'personal_' + account.uid,
       createProjection(data, {
         ...target,
@@ -107,25 +111,52 @@ export function createScopedWorkData(account: AccountIdentity | null, organizati
   }
 
   async function guestTransfer(): Promise<GuestTransfer> {
-    if (!account || organizationId) throw new Error('Google shaxsiy hisobi kerak.');
+    if (!account || organizationId) throw new Error('Shaxsiy hisobga kirish kerak.');
     const [guestShifts, guestAdvances, guestWorkplace, guestSettings, targetShifts, targetAdvances, targetWorkplace, targetSettings] =
       await Promise.all([
-        guestRepositories.shifts.load(), guestRepositories.advances.load(), guestRepositories.workplace.load(),
-        guestRepositories.settings.load(), target.shifts.load(), target.advances.load(), target.workplace.load(), target.settings.load(),
+        guestRepositories.shifts.load(), guestRepositories.advances.load(), gpsEnabled ? guestRepositories.workplace.load() : undefined,
+        guestRepositories.settings.load(), target.shifts.load(), target.advances.load(), gpsEnabled ? target.workplace.load() : undefined, target.settings.load(),
       ]);
     return {
       shifts: guestShifts.records.filter(row => row.endedAt !== null && !targetShifts.records.some(target => target.id === 'guest-' + row.id))
         .map(row => ({ ...row, id: 'guest-' + row.id })),
       advances: guestAdvances.records.filter(row => !targetAdvances.records.some(target => target.id === 'guest-' + row.id))
         .map(row => ({ ...row, id: 'guest-' + row.id })),
-      workplace: targetWorkplace.available && !targetWorkplace.current ? guestWorkplace.current : null,
+      workplace: targetWorkplace?.available && !targetWorkplace.current ? guestWorkplace?.current ?? null : null,
       payday: !targetSettings.current.updatedAt && !targetSettings.needsReview &&
         guestSettings.current.payday !== targetSettings.current.payday ? guestSettings.current.payday : null,
     };
   }
 
-  async function transferGuest(plan: GuestTransfer, stillAuthorized: () => boolean) {
-    if (!account || organizationId) throw new Error('Google shaxsiy hisobi kerak.');
+  async function transferGuest(plan: GuestTransfer, stillAuthorized: () => boolean, policy?: PayrollPolicy) {
+    if (!account || organizationId) throw new Error('Shaxsiy hisobga kirish kerak.');
+    if (!stillAuthorized()) throw new Error('Hisob o‘zgardi.');
+    const existing = [...(await target.shifts.load()).records];
+    for (const row of plan.shifts) {
+      if (existing.some(item => item.id === row.id)) continue;
+      if (!row.endedAt || findOverlappingShift(existing, new Date(row.startedAt), new Date(row.endedAt))) {
+        throw new Error('Mehmon smenasi mavjud smena bilan kesishmoqda. Asl yozuvlar saqlandi.');
+      }
+      existing.push(row);
+    }
+    if (!sync && localStorage.transaction) {
+      await localStorage.transaction(async storage => {
+        const ledger = createLocalRepositories(scopeStorage(storage, prefix));
+        const assertSession = () => { if (!stillAuthorized()) throw new Error('Hisob o‘zgardi.'); };
+        for (const row of plan.shifts) { assertSession(); await ledger.importShift(row); }
+        for (const row of plan.advances) { assertSession(); await ledger.importAdvance(row); }
+        if (plan.payday !== null && !(await ledger.settings.load()).current.updatedAt) {
+          assertSession(); await ledger.settings.setPayday(plan.payday);
+        }
+        if (policy) { assertSession(); await setupRepository(storage).importPolicy(account, policy); }
+        assertSession();
+      });
+      if (plan.workplace && gpsEnabled && stillAuthorized() && !(await target.workplace.load()).current && stillAuthorized()) {
+        await data.saveWorkplace('guest-' + plan.workplace.id, plan.workplace);
+      }
+      await data.refresh(gpsEnabled);
+      return;
+    }
     for (const row of plan.shifts) {
       if (!stillAuthorized()) throw new Error('Hisob o‘zgardi.');
       const write = () => target.importShift(row);
@@ -148,7 +179,8 @@ export function createScopedWorkData(account: AccountIdentity | null, organizati
     if (plan.payday !== null && stillAuthorized() && !(await target.settings.load()).current.updatedAt && stillAuthorized()) {
       await data.setPayday(plan.payday);
     }
-    await data.refresh();
+    if (policy && stillAuthorized()) await setupRepository(localStorage).importPolicy(account, policy);
+    await data.refresh(gpsEnabled);
   }
 
   async function exportLocal() {

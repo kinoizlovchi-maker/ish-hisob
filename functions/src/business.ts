@@ -1,3 +1,4 @@
+import { requireVerifiedEmail } from './session-policy';
 import { createHash, randomBytes } from 'node:crypto';
 import { getFirestore, FieldValue, Timestamp, FieldPath, type DocumentReference, type Transaction } from 'firebase-admin/firestore';
 import { HttpsError, onCall, type CallableRequest } from 'firebase-functions/v2/https';
@@ -12,6 +13,7 @@ const metadata = (key: string) => ({ id: key, schemaVersion: 1, revision: 1, cre
 
 function user(request: CallableRequest<unknown>) {
   if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required.');
+  requireVerifiedEmail(request.auth);
   return request.auth;
 }
 
