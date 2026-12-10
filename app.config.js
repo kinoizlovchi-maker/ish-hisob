@@ -46,13 +46,18 @@ module.exports = ({ config }) => {
   if (!projectId || !/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(projectId)) throw new Error('Set a Firebase project ID for the selected environment.');
   if (developmentProject && developmentProject === productionProject) throw new Error('Use separate Firebase projects for development and production.');
 
-  // The build worker selects the actual target. The local override is for Expo config checks
-  // and EAS CLI's initial evaluation, before secret file variables are available.
+  // The worker supplies the native platform. During EAS CLI's first config read,
+  // the platform-specific profile env is available before the Preview environment is fetched.
   const target = process.env.EAS_BUILD_PLATFORM || process.env.FIREBASE_CONFIG_PLATFORM;
   if (target && target !== 'android' && target !== 'ios') throw new Error('Firebase target must be android or ios.');
   const bundleIdentifier = process.env.FIREBASE_IOS_BUNDLE_IDENTIFIER ?? config.ios?.bundleIdentifier;
   const oauthId = /^[0-9]+-[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/;
-  const fallback = stage === 'development' && !process.env.EAS_BUILD;
+  // Secret File values materialize as paths on the build worker. Only local
+  // development can read the ignored developer copy when no File path is supplied.
+  const fallback = stage === 'development' && process.env.EAS_BUILD !== 'true';
+  const googleFlag = process.env.EXPO_PUBLIC_GOOGLE_AUTH_ENABLED;
+  if (googleFlag && googleFlag !== 'true' && googleFlag !== 'false') throw new Error('EXPO_PUBLIC_GOOGLE_AUTH_ENABLED must be true or false.');
+  const googleEnabled = googleFlag === 'true';
   const issues = [];
   const google = { projectId };
   let androidPath;
@@ -69,12 +74,14 @@ module.exports = ({ config }) => {
     if (android?.project_info?.project_id !== projectId || !client?.client_info?.mobilesdk_app_id) {
       throw new Error('Android Firebase configuration does not match the selected project or application package.');
     }
-    const clients = Array.isArray(client.oauth_client) ? client.oauth_client : [];
-    google.webClientId = clients.find(entry => entry?.client_type === 3 && oauthId.test(entry.client_id ?? ''))?.client_id;
-    if (!google.webClientId) issues.push('Android Web OAuth client (client_type: 3)');
-    if (!clients.some(entry => entry?.client_type === 1 && oauthId.test(entry.client_id ?? '') &&
-        entry.android_info?.package_name === config.android.package && /^[a-f0-9]{40}$/i.test(entry.android_info?.certificate_hash ?? ''))) {
-      issues.push('Android OAuth client (client_type: 1, package and SHA-1)');
+    if (googleEnabled) {
+      const clients = Array.isArray(client.oauth_client) ? client.oauth_client : [];
+      google.webClientId = clients.find(entry => entry?.client_type === 3 && oauthId.test(entry.client_id ?? ''))?.client_id;
+      if (!google.webClientId) issues.push('Android Web OAuth client (client_type: 3)');
+      if (!clients.some(entry => entry?.client_type === 1 && oauthId.test(entry.client_id ?? '') &&
+          entry.android_info?.package_name === config.android.package && /^[a-f0-9]{40}$/i.test(entry.android_info?.certificate_hash ?? ''))) {
+        issues.push('Android OAuth client (client_type: 1, package and SHA-1)');
+      }
     }
   }
 
@@ -86,17 +93,21 @@ module.exports = ({ config }) => {
     if (value('PROJECT_ID') !== projectId || value('BUNDLE_ID') !== bundleIdentifier || !value('GOOGLE_APP_ID')) {
       throw new Error('iOS Firebase configuration does not match the selected project or bundle identifier.');
     }
-    google.iosClientId = value('CLIENT_ID');
-    const scheme = value('REVERSED_CLIENT_ID');
-    if (!oauthId.test(google.iosClientId ?? '')) issues.push('iOS CLIENT_ID');
-    if (!scheme || scheme !== google.iosClientId?.split('.').reverse().join('.')) issues.push('iOS REVERSED_CLIENT_ID');
+    if (googleEnabled) {
+      google.iosClientId = value('CLIENT_ID');
+      const scheme = value('REVERSED_CLIENT_ID');
+      if (!oauthId.test(google.iosClientId ?? '')) issues.push('iOS CLIENT_ID');
+      if (!scheme || scheme !== google.iosClientId?.split('.').reverse().join('.')) issues.push('iOS REVERSED_CLIENT_ID');
+    }
   }
-  const googleEnabled = process.env.EXPO_PUBLIC_GOOGLE_AUTH_ENABLED !== 'false';
   if (googleEnabled && issues.length) throw new Error('Missing or invalid Google OAuth configuration: ' + issues.join(', ') + '. Re-download the selected Firebase client files after saving Google Auth and the signing fingerprints.');
 
+  const extra = { ...config.extra };
+  if (googleEnabled) extra.firebaseGoogle = google;
+  else delete extra.firebaseGoogle;
   return {
     ...config,
-    extra: { ...config.extra, ...(googleEnabled ? { firebaseGoogle: google } : {}) },
+    extra,
     android: { ...config.android, ...(androidPath ? { googleServicesFile: androidPath } : {}) },
     ios: { ...config.ios, ...(iosPath ? { bundleIdentifier, googleServicesFile: iosPath } : {}), ...(apple ? { usesAppleSignIn: true } : {}) },
     plugins: [

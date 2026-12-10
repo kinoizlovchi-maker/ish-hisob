@@ -216,3 +216,22 @@ test('guest and UID/project spaces isolate financial and SecureStore workplace r
   assert.equal(guestAgain.workplace.getSnapshot().data.current.lat, 41);
   assert.ok([...privateKeys.keys()].every(key => /^[A-Za-z0-9._-]+$/.test(key)));
 });
+
+test('email provider rejection is reported independently of Google OAuth', async () => {
+  const session = createAuthSession(async () => ({
+    observe: listener => { listener(null); return () => {}; },
+    current: () => null,
+    googleAvailable: false,
+    signIn: async () => null,
+    emailSignIn: async () => { throw { code: 'auth/operation-not-allowed' }; },
+    resetPassword: async () => { throw { code: 'auth/network-request-failed' }; },
+    signOut: async () => {},
+  }));
+  await session.initialize();
+  assert.equal(session.emailAvailable(), true);
+  assert.equal(session.googleAvailable(), false);
+  await session.emailSignIn('test@example.test', 'not-real');
+  assert.equal(session.getSnapshot().errorLabel, 'authProviderDisabled');
+  assert.equal(await session.resetPassword('test@example.test'), false);
+  assert.equal(session.getSnapshot().errorLabel, 'authNetwork');
+});

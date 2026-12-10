@@ -2,7 +2,7 @@ import { anchoredPeriod, isCurrency, validPayroll } from '../../../functions/src
 import { createAdvance, parseAdvanceAmount, withWorkDate } from '@/core/advances';
 import { comparable } from '@/data/sync/model';
 import { workDate, isCalendarDate } from '@/core/datetime';
-import { containsDate, payrollPeriod } from '@/core/payroll';
+import { containsDate, payrollPeriod, variableAmount } from '@/core/payroll';
 import { extendShift, finishShift, startShift, findOverlappingShift } from '@/core/shifts';
 import {
   defaultSettings, mayBeActive, migrateAdvances, migrateSettings, migrateShifts, validAdvanceRecord, validShiftRecord,
@@ -154,6 +154,32 @@ export function createLocalRepositories(storage: KeyValue, clock = () => new Dat
     }),
   };
 
+  async function adjustVariableAmount(change: { shiftId: string; id: string; expectedRevision: number; amount: number },
+    payments: readonly import('@/core/payroll/ledger').Payment[]) {
+    if (!validId(change.id) || !Number.isSafeInteger(change.amount) || change.amount < 1 || change.amount > 1_000_000_000_000) throw new Error('AMOUNT');
+    return shifts.update(data => {
+      const shift = data.records.find(row => row.id === change.shiftId);
+      const before = shift && variableAmount(shift);
+      if (!shift?.endedAt || !shift.payroll || before === undefined) throw new Error('LEDGER_CONFLICT');
+      const edits = shift.variableAmountEdits ?? [];
+      const replay = edits.find(edit => edit.id === change.id);
+      if (replay) {
+        if (replay.amount !== change.amount || edits[change.expectedRevision]?.id !== replay.id) throw new Error('LEDGER_CONFLICT');
+        return data;
+      }
+      if (edits.length !== change.expectedRevision) throw new Error('LEDGER_CONFLICT');
+      const now = clock();
+      if (workDate(Date.parse(shift.endedAt)) !== workDate(now)) throw new Error('DATE_CHANGED');
+      const earnedDay = workDate(Date.parse(shift.startedAt));
+      if (payments.some(payment => !payment.voided && payment.currency === shift.payroll?.currency &&
+          payment.allocations.some(allocation => allocation.date === earnedDay))) throw new Error('ALLOCATED');
+      if (before === change.amount) return data;
+      const editedAt = now.toISOString();
+      return { ...data, records: data.records.map(row => row.id === shift.id ? { ...row, updatedAt: editedAt,
+        variableAmountEdits: [...edits, { id: change.id, previousAmount: before, amount: change.amount, editedAt }] } : row) };
+    });
+  }
+
   async function applyShift(record: ShiftRecord, expected: string | null, archive = false) {
     let applied = false;
     await shifts.update(data => {
@@ -165,6 +191,8 @@ export function createLocalRepositories(storage: KeyValue, clock = () => new Dat
       return { records: [...data.records.filter(entry => entry.id !== record.id), { ...record,
         ...(record.closedAt === undefined && previous?.closedAt ? { closedAt: previous.closedAt } : {}),
         ...(record.extensions === undefined && previous?.extensions ? { extensions: previous.extensions } : {}),
+        ...(record.variableAmountEdits === undefined && previous?.variableAmountEdits && record.payroll?.method === 'variable' &&
+          record.payroll.amount === previous.payroll?.amount ? { variableAmountEdits: previous.variableAmountEdits } : {}),
       }],
         recovery: archive && previous ? [...data.recovery, issue(SHIFT_KEY, previous, 'Sinxronizatsiya ziddiyati: mahalliy nusxa.', false)] : data.recovery };
     });
@@ -218,5 +246,5 @@ export function createLocalRepositories(storage: KeyValue, clock = () => new Dat
   }
 
   return { shifts: shiftRepository, advances: advanceRepository, settings: settingsRepository,
-    applyShift, applyAdvance, applySettings, importShift, importAdvance };
+    applyShift, applyAdvance, applySettings, importShift, importAdvance, adjustVariableAmount };
 }

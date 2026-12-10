@@ -280,7 +280,7 @@ export const mutateWork = onCall(callableOptions, async (request): Promise<Mutat
         if (!end || previous.startedAt?.toMillis() !== start.getTime()) return conflict('shift-state');
         if (end > now) return conflict('shift-date');
         if (extending) {
-          if (businessDay(start) !== businessDay(now) || end.getTime() <= previous.endedAt.toMillis()) return conflict('shift-date');
+          if (businessDay(previous.endedAt.toDate()) !== businessDay(now) || end.getTime() <= previous.endedAt.toMillis()) return conflict('shift-date');
           values.extensions = [...(Array.isArray(previous.extensions) ? previous.extensions : []), {
             previousEnd: previous.endedAt, newEnd: Timestamp.fromDate(end), editedAt: Timestamp.fromDate(now),
           }];

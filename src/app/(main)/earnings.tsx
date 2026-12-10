@@ -62,11 +62,14 @@ export default function EarningsScreen() {
   const range = useMemo(() => filter ?? (rangeMode === 'daily' ? { start: focus, end: focus }
     : rangeMode === 'weekly' ? paymentPeriod(focus, { frequency: 'weekly', payday: 0 })
     : rangeMode === 'monthly' ? calendarMonth(month.year, month.month) : period), [filter, focus, month.month, month.year, period, rangeMode]);
-  const combined = !org && ledger.data ? ledgerSummary(ledger.data, shifts.data?.records ?? [], advances.data?.records ?? [], range, currency) : null;
+  const combined = useMemo(() => !org && ledger.data ? ledgerSummary(ledger.data, shifts.data?.records ?? [], advances.data?.records ?? [], range, currency) : null,
+    [advances.data, currency, ledger.data, org, range, shifts.data]);
   const credits = !org ? ledger.data?.credits.filter(row => !row.voided && row.currency === currency && containsDate(range, row.date)) ?? [] : [];
   const payments = !org ? ledger.data?.payments.filter(row => !row.voided && row.currency === currency && containsDate(range, workDate(Date.parse(row.at)))) ?? [] : [];
   const summary = useMemo(() => summarizePayroll(shifts.data?.records ?? [], advances.data?.records ?? [], range, currency),
     [shifts.data, advances.data, range, currency]);
+  const earnings = combined?.earned ?? summary.earnings;
+  const days = combined?.days ?? summary.days;
   const history = useMemo(() => (shifts.data?.records ?? [])
     .filter(record => record.endedAt !== null && (record.payroll?.currency ?? 'UZS') === currency && containsDate(range, workDate(new Date(record.startedAt))))
     .sort((a, b) => b.startedAt.localeCompare(a.startedAt)), [shifts.data, range, currency]);
@@ -147,16 +150,16 @@ export default function EarningsScreen() {
               <ThemedText themeColor="heroText" style={styles.balance}>{money(combined?.currentOutstanding ?? summary.remaining)}</ThemedText>
             </Panel>
             <Panel>
-              <Stat label={t('earned')} value={money(combined?.earned ?? summary.earnings)} />
+              <Stat label={t('earned')} value={money(earnings)} />
               {combined ? <>
                 <Stat label={t('ledgerReceived')} value={money(combined.received)} />
                 <Stat label={t('ledgerPrevious')} value={money(combined.previous)} />
-                <Stat label={t('workedDay')} value={String(credits.filter(row => row.method !== 'commission').length)} />
+                <Stat label={t('workedDay')} value={String(credits.filter(row => row.method !== 'commission' && !row.snapshot.restDay).length)} />
               </> : null}
               {estimate !== null ? <Stat label={setupCopy(language)('estimate')} value={money(estimate)} /> : null}
               <Stat label={t('advanceTotal')} value={money(summary.advancesTotal)} />
               <Stat label={t('worked')} value={duration(summary.workedMs)} />
-              <Stat label={t('days')} value={String(summary.days)} />
+              <Stat label={t('days')} value={String(days)} />
             </Panel>
             {credits.length || payments.length ? <Panel>
               <SectionTitle>{t('smartLedger')}</SectionTitle>
@@ -169,11 +172,11 @@ export default function EarningsScreen() {
                 <Button label={t('daily')} selected={!weekly} onPress={() => setWeekly(false)} />
                 <Button label={t('weekly')} selected={weekly} onPress={() => setWeekly(true)} />
               </View>
-              <IncomeChart range={range} amounts={summary.earningsByDate} weekly={weekly} currency={currency} />
+              <IncomeChart range={range} amounts={combined?.earningsByDate ?? summary.earningsByDate} weekly={weekly} currency={currency} />
             </Panel>
             {canExport ? <Panel>
               <SectionTitle>{t('reports')}</SectionTitle>
-              <Stat label={t('averageDay')} value={money(summary.days ? summary.earnings / BigInt(summary.days) : 0n)} />
+              <Stat label={t('averageDay')} value={money(days ? earnings / BigInt(days) : 0n)} />
               <View style={layout.wrap}>
                 {Platform.OS !== 'web' ? <Button label="PDF" disabled={exporting} onPress={() => void exportReport('pdf')} /> : null}
                 <Button label="XLSX" disabled={exporting} onPress={() => void exportReport('xlsx')} />

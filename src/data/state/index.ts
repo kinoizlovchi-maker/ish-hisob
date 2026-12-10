@@ -102,7 +102,8 @@ export function createScopedWorkData(account: AccountIdentity | null, organizati
     accountRepositories.set(prefix, repositories);
   }
   const target = repositories;
-  const ledgerRepository = createPayrollLedger(prefix ? scopeStorage(localStorage, prefix) : localStorage);
+  const ledgerStorage = prefix ? scopeStorage(localStorage, prefix) : localStorage;
+  const ledgerRepository = createPayrollLedger(ledgerStorage);
   const ledger = createResource(ledgerRepository.load);
   const changeLedger = (operation: (draft: Awaited<ReturnType<typeof ledgerRepository.load>>,
     readRecords: () => Promise<{ shifts: readonly ShiftRecord[]; advances: readonly AdvanceRecord[] }>) => boolean | Promise<boolean>) =>
@@ -233,7 +234,17 @@ export function createScopedWorkData(account: AccountIdentity | null, organizati
     return data.saveShift(change);
   }
 
-  return { ...data, ledger, changeLedger, saveShift, sync, guestTransfer, transferGuest, exportLocal, workplaceHistory: target.workplace.history };
+  const canAdjustVariableAmount = !organizationId && !sync && !!ledgerStorage.transaction;
+  async function adjustVariableAmount(change: Parameters<typeof target.adjustVariableAmount>[0]) {
+    if (!canAdjustVariableAmount || !ledgerStorage.transaction) throw new Error('LEDGER_CONFLICT');
+    const transaction = ledgerStorage.transaction.bind(ledgerStorage);
+    return data.shifts.mutate(() => transaction(async storage => {
+      const { payments } = await createPayrollLedger(storage).load();
+      return createLocalRepositories(storage).adjustVariableAmount(change, payments);
+    }));
+  }
+
+  return { ...data, ledger, changeLedger, saveShift, sync, canAdjustVariableAmount, adjustVariableAmount, guestTransfer, transferGuest, exportLocal, workplaceHistory: target.workplace.history };
 }
 
 export type WorkData = ReturnType<typeof createScopedWorkData>;

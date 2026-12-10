@@ -1,3 +1,4 @@
+import { payrollFailure } from '@/core/payroll/errors';
 import { LedgerPanel } from '@/features/payroll/ledger-panel';
 import { parseMinor } from '../../../functions/src/payroll';
 import { policyPeriod, snapshotFor } from '@/core/payroll/policy';
@@ -32,7 +33,7 @@ import { getWorkplace } from '@/lib/workplaceStorage';
 import { useI18n } from '@/localization/preferences';
 import { useAuth } from '@/services/auth';
 import { readFreshLocation } from '@/services/location';
-import { ShiftStartButton, ShiftExtension } from '@/components/shift-actions';
+import { ShiftStartButton, ShiftExtension, VariableAmountEditor } from '@/components/shift-actions';
 import type { Shift } from '@/types/shift';
 
 const weekdays = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'] as const;
@@ -97,6 +98,7 @@ function HomeScreen() {
   const [formError, setFormError] = useState('');
   const [conflictShift, setConflictShift] = useState<Shift | null>(null);
   const pending = useRef(false);
+  const [variableEdit, setVariableEdit] = useState<Shift | null>(null);
   const [extension, setExtension] = useState<Shift | null>(null);
 
   function resetTime() {
@@ -182,7 +184,7 @@ function HomeScreen() {
           </View>
         </Panel>
       ) : null}
-      <StateCard loading={!ready && (shifts.loading || advances.loading)} error={shifts.error || advances.error ? t('workError') : ''} retry={() => data.refresh(gpsEnabled)} />
+      <StateCard loading={!ready && (shifts.loading || advances.loading)} error={shifts.error || advances.error ? t(payrollFailure(new Error(shifts.errorCode ?? advances.errorCode ?? 'LOCAL_STORAGE'))) : ''} retry={() => data.refresh(gpsEnabled)} />
       {!organization && ready ? <LedgerPanel data={data} shifts={records} advances={advances.data?.records ?? []} policy={policy} today={today} period={policy?.method === 'daily' ? { start: today, end: today } : policyPeriod(today, policy, payday)} payday={payday} /> : null}
       {(!attendanceMode || active) ? <Panel>
         <View style={layout.between}>
@@ -238,7 +240,10 @@ function HomeScreen() {
       <Panel>
         <SectionTitle>{date(day, { dateStyle: 'long' })}</SectionTitle>
         {ledger.data?.credits.filter(row => row.date === day && !row.voided).map(row => <ThemedText key={row.id}>{t(row.method === 'commission' ? 'ledgerSales' : 'workedDay')} · {formatMoney(row.amount, row.currency)}</ThemedText>)}
-        {indexed.get(day)?.length ? indexed.get(day)?.map(shift => <View key={shift.id} style={layout.section}><ShiftDetail shift={shift} earnings={summarizePayroll(indexed.get(day) ?? [], [], { start: day, end: day }, shift.payroll?.currency).earningsByShift.get(shift.id)} />{!organization && shift.endedAt && day === today ? <Button label={t('extendShift')} onPress={() => setExtension(shift)} /> : null}</View>) :
+        {indexed.get(day)?.length ? indexed.get(day)?.map(shift => <View key={shift.id} style={layout.section}><ShiftDetail shift={shift} earnings={summarizePayroll(indexed.get(day) ?? [], [], { start: day, end: day }, shift.payroll?.currency).earningsByShift.get(shift.id)} />{!organization && shift.endedAt && workDate(Date.parse(shift.endedAt)) === today ? <>
+          <Button label={t('extendShift')} onPress={() => setExtension(shift)} />
+          {data.canAdjustVariableAmount && shift.payroll?.method === 'variable' ? <Button label={t('variableAmountEdit')} onPress={() => setVariableEdit(shift)} /> : null}
+        </> : null}</View>) :
           <ThemedText type="small" themeColor="textSecondary">{t('noShift')}</ThemedText>}
         {ready ? <ThemedText type="small" themeColor="textSecondary">{t('worked')} · {duration(summary.workedMs)}</ThemedText> : null}
       </Panel>
@@ -265,6 +270,7 @@ function HomeScreen() {
         <Button tone="primary" label={t('startFromNow')} busy={busy} onPress={() => void confirmTime(true)} />
         <Button label={t('cancel')} disabled={busy} onPress={() => { setConflictShift(null); setPicker(null); }} />
       </Sheet> : null}
+      {variableEdit ? <VariableAmountEditor shift={variableEdit} save={data.adjustVariableAmount} close={() => setVariableEdit(null)} /> : null}
       {extension ? <ShiftExtension shift={extension} records={records} save={data.saveShift} close={() => setExtension(null)} /> : null}
     </Screen>
   );

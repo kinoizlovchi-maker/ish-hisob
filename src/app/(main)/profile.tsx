@@ -185,7 +185,7 @@ export default function ProfileScreen() {
           <Button tone="destructive" label={t('logOut')} disabled={busy} onPress={() => { if (user) selectOrganization(user); void authSession.signOut(); }} />
         </> : <View style={layout.wrap}><Button tone="primary" label={t('authLogin')} onPress={() => router.push({ pathname: '/login' })} /><Button label={t('authRegister')} onPress={() => router.push({ pathname: '/login', params: { intent: 'register' } })} /></View>}
         {!user ? <ThemedText type="small">{t('authProtect')}</ThemedText> : null}
-        {auth.error ? <StateCard error={language === 'uz' ? auth.error : t('workError')} /> : null}
+        {auth.error ? <StateCard error={auth.errorLabel ? t(auth.errorLabel) : language === 'uz' ? auth.error : t('workError')} /> : null}
       </Panel>
       <FirebaseDiagnostics key={user?.uid ?? 'guest'} />
       <Panel>

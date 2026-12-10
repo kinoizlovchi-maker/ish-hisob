@@ -3,10 +3,12 @@ import { View } from 'react-native';
 import { parseMinor, scheduledDays } from '../../../functions/src/payroll';
 import { Button, Field, Panel, SectionTitle, Sheet, StateCard, layout } from '@/components/ui/primitives';
 import { ThemedText } from '@/components/themed-text';
+import { payrollFailure } from '@/core/payroll/errors';
 import { workDate } from '@/core/datetime';
-import { allocatePayment, ledgerSummary, minorCommission, monthlyAttendance, paymentPeriod, type Credit } from '@/core/payroll/ledger';
-import { policyPeriod, type PayrollPolicy } from '@/core/payroll/policy';
-import { containsDate, summarizePayroll, type DateRange } from '@/core/payroll';
+import { ledgerSummary, minorCommission, parseCommissionSales, paymentPeriod } from '@/core/payroll/ledger';
+import { recordCredit, recordPayment } from '@/core/payroll/operations';
+import type { PayrollPolicy } from '@/core/payroll/policy';
+import { summarizePayroll, type DateRange } from '@/core/payroll';
 import type { WorkData } from '@/data/state';
 import { newRecordId } from '@/data/storage/ids';
 import { useWorkRecords } from '@/hooks/use-work-records';
@@ -25,7 +27,7 @@ export function LedgerPanel({ data, shifts, advances, policy, today, period, pay
   const total = useMemo(() => ledger && ledgerSummary(ledger, shifts, advances, { start, end }, currency), [advances, currency, end, ledger, shifts, start]);
   const [sale, setSale] = useState('');
   const [amount, setAmount] = useState('');
-  const [modal, setModal] = useState<'payment' | 'previous' | 'rest' | 'correction' | 'paymentCorrection' | null>(null);
+  const [modal, setModal] = useState<'payment' | 'previous' | 'today' | 'rest' | 'correction' | 'paymentCorrection' | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const lock = useRef(false);
@@ -34,10 +36,14 @@ export function LedgerPanel({ data, shifts, advances, policy, today, period, pay
   const lastPayment = ledger?.payments.filter(row => row.currency === currency && !row.voided).at(-1);
   const credit = ledger?.credits.find(row => row.date === today && !row.voided);
   const legacyAttendance = shifts.some(row => row.endedAt && (row.payroll?.method === 'daily' || row.payroll?.method === 'monthly') && workDate(Date.parse(row.startedAt)) === today);
-  const saleAmount = sale.trim() === '0' ? 0 : parseMinor(sale, currency);
+  const saleAmount = parseCommissionSales(sale, currency);
   const due = paymentPeriod(today, policy?.paymentSchedule ?? { frequency: policy?.method === 'daily' ? 'daily' : 'monthly', payday: policy?.payday ?? payday }).end;
   const previous = total?.previous ?? 0n;
   const outstanding = total?.outstanding ?? 0n;
+
+  useEffect(() => {
+    if (resource.error) payrollFailure(new Error(resource.error), 'ledger-load');
+  }, [resource.error]);
 
   useEffect(() => {
     if (!ledger || modal || busy || outstanding <= 0n || ledger.reminders[currency] === today ||
@@ -50,97 +56,56 @@ export function LedgerPanel({ data, shifts, advances, policy, today, period, pay
       return claimed;
     }).then(() => {
       if (claimed) { paymentId.current = newRecordId(); setModal(previous > 0n ? 'previous' : 'payment'); }
-    }).catch(() => setError(t('workError')));
+    }).catch(error => setError(t(payrollFailure(error, 'reminder'))));
   }, [busy, currency, data, due, ledger, modal, outstanding, policy?.method, previous, t, today]);
 
-  async function perform(operation: () => Promise<void>) {
+  async function perform(stage: 'attendance' | 'commission' | 'payment', operation: () => Promise<void>) {
     if (lock.current) return;
     lock.current = true;
     setBusy(true); setError('');
     try { await operation(); }
     catch (failure) {
-      const code = failure instanceof Error ? failure.message : '';
-      setError(t(code === 'EXCEEDS_BALANCE' ? 'ledgerOverpayment' : code === 'ALLOCATED' ? 'ledgerAllocated' : code === 'MONTHLY_POLICY_CHANGED' ? 'ledgerMonthlyConflict' : 'workError'));
+      setError(t(payrollFailure(failure, stage)));
     }
     finally { lock.current = false; setBusy(false); }
   }
 
   function saveCredit(restDay = false, correcting = false) {
-    void perform(async () => {
-      if (!policy || (policy.method !== 'daily' && policy.method !== 'monthly' && policy.method !== 'commission')) return;
+    void perform(policy?.method === 'commission' ? 'commission' : 'attendance', async () => {
+      if (!policy || (policy.method !== 'daily' && policy.method !== 'monthly' && policy.method !== 'commission')) throw new Error('SCHEDULE');
       const at = new Date().toISOString();
-      if (workDate(Date.parse(at)) !== today) throw new Error('DATE_CHANGED');
       const method = policy.method;
-      const id = 'attendance-' + today;
       let committed = false;
       await data.changeLedger(async (draft, readRecords) => {
-        committed = false;
         const source = !correcting && method !== 'commission' ? await readRecords() : undefined;
-        if (source?.shifts.some(row => row.endedAt &&
-            (row.payroll?.method === 'daily' || row.payroll?.method === 'monthly') && workDate(Date.parse(row.startedAt)) === today)) return false;
-        const current = draft.credits.find(row => row.id === id);
-        if (current && !current.voided && !correcting) return false;
-        if (correcting && (!current || current.revision !== credit?.revision ||
-            draft.payments.some(payment => !payment.voided && payment.currency === current.currency &&
-              payment.allocations.some(entry => entry.date === current.date)))) throw new Error('ALLOCATED');
-        let values: Pick<Credit, 'amount' | 'snapshot' | 'voided'>;
-        if (correcting && method !== 'commission' && current) values = { amount: current.amount, snapshot: current.snapshot, voided: true };
-        else if (method === 'commission') {
-          if (saleAmount === null) throw new Error('AMOUNT');
-          const rate = correcting ? current?.snapshot.rate ?? policy.amount : policy.amount;
-          values = { amount: minorCommission(saleAmount, rate), snapshot: { rate, sales: saleAmount, period } };
-        } else if (method === 'monthly') {
-          const schedule = policyPeriod(today, policy);
-          const matching = draft.credits.filter(row => row.method === 'monthly' && !row.voided && !row.snapshot.restDay &&
-            row.snapshot.period?.start === schedule.start && row.currency === currency);
-          if (matching.some(row => row.snapshot.rate !== policy.amount || row.snapshot.period?.end !== schedule.end ||
-              row.snapshot.planned !== scheduledDays(schedule.start, schedule.end, policy.weekdays))) throw new Error('MONTHLY_POLICY_CHANGED');
-          const legacy = source?.shifts.filter(row => row.endedAt && row.payroll?.method === 'monthly' &&
-            row.payroll.currency === currency && containsDate(schedule, workDate(Date.parse(row.startedAt)))) ?? [];
-          if (legacy.some(row => row.payroll?.amount !== policy.amount || row.payroll.monthly?.start !== schedule.start ||
-            row.payroll.monthly.end !== schedule.end || row.payroll.monthly.scheduledDays !== scheduledDays(schedule.start, schedule.end, policy.weekdays))) {
-            throw new Error('MONTHLY_POLICY_CHANGED');
-          }
-          const historical = summarizePayroll(legacy, [], schedule, currency);
-          const ordinal = historical.days + matching.length + 1;
-          values = monthlyAttendance(today, schedule, policy.weekdays, policy.amount, ordinal, restDay);
-          if (!restDay && historical.days) {
-            const cumulative = BigInt(policy.amount) * BigInt(ordinal) / BigInt(values.snapshot.planned ?? 1);
-            const settled = matching.reduce((sum, row) => sum + BigInt(row.amount), historical.earnings);
-            if (settled > cumulative) throw new Error('MONTHLY_POLICY_CHANGED');
-            values.amount = Number(cumulative - settled);
-          }
-        } else values = { amount: policy.amount, snapshot: { rate: policy.amount } };
-        const next: Credit = { ...values, id, date: today, method, currency, at, revision: (current?.revision ?? 0) + 1 };
-        if (current) { draft.audit.push(current); draft.credits[draft.credits.indexOf(current)] = next; }
-        else draft.credits.push(next);
-        committed = true;
-        if (method === 'daily' && !correcting) draft.reminders[currency] = today;
-        return true;
+        if (correcting && !credit) throw new Error('LEDGER_CONFLICT');
+        committed = recordCredit(draft, policy, today, at, source?.shifts ?? [], {
+          sales: saleAmount, restDay, expectedRevision: correcting ? credit?.revision : undefined,
+        });
+        return committed;
       });
       setModal(null);
-      if (committed && method === 'daily' && !correcting) openPayment('payment');
+      if (committed && method === 'daily' && !correcting) openPayment('today');
     });
   }
 
-  function openPayment(kind: 'payment' | 'previous') {
+  function openPayment(kind: 'payment' | 'previous' | 'today') {
     paymentId.current = newRecordId(); setAmount(''); setModal(kind);
   }
 
   function pay(full: boolean) {
-    void perform(async () => {
+    void perform('payment', async () => {
       const id = paymentId.current;
-      const limit = modal === 'previous' ? previous : outstanding;
+      const limit = modal === 'previous' ? previous : modal === 'today' ? total?.currentOutstanding ?? 0n : outstanding;
       const value = full ? Number(limit) : parseMinor(amount, currency);
-      if (value === null || !Number.isSafeInteger(value) || BigInt(value) > limit) throw new Error('EXCEEDS_BALANCE');
+      if (value === null || !Number.isSafeInteger(value) || value <= 0) throw new Error('AMOUNT');
+      if (BigInt(value) > limit || BigInt(value) > outstanding) throw new Error('EXCEEDS_BALANCE');
       const at = new Date().toISOString();
+      if (workDate(Date.parse(at)) !== today) throw new Error('DATE_CHANGED');
       await data.changeLedger(async (draft, readRecords) => {
         if (draft.payments.some(row => row.id === id)) return false;
-        const current = await readRecords();
-        const available = ledgerSummary(draft, current.shifts, current.advances, period, currency).available;
-        draft.payments.push({ id, currency, amount: value, at, revision: 1,
-          allocations: allocatePayment(value, modal === 'previous' ? available.filter(row => row.date < period.start) : available) });
-        return true;
+        return recordPayment(draft, { id, currency, amount: value, at }, await readRecords(), period,
+          modal === 'previous' || modal === 'today' ? modal : 'all');
       });
       setModal(null);
     });
@@ -148,7 +113,7 @@ export function LedgerPanel({ data, shifts, advances, policy, today, period, pay
 
   function correctPayment() {
     if (!lastPayment) return;
-    void perform(async () => {
+    void perform('payment', async () => {
       await data.changeLedger(draft => {
         const row = draft.payments.find(entry => entry.id === lastPayment.id);
         if (!row || row.revision !== lastPayment.revision || row.voided) throw new Error('LEDGER_CONFLICT');
@@ -167,7 +132,7 @@ export function LedgerPanel({ data, shifts, advances, policy, today, period, pay
     row.currency === currency && row.snapshot.period?.start === period.start).length ?? 0) + legacyAttended;
   return <Panel>
     <SectionTitle>{t('smartLedger')}</SectionTitle>
-    <StateCard loading={resource.loading} error={error || (resource.error ? t('workError') : '')} retry={data.ledger.refresh} />
+    <StateCard loading={resource.loading} error={error || (resource.error ? t(payrollFailure(resource.errorCode === 'LOCAL_STORAGE' ? new Error(resource.error) : new Error(resource.errorCode ?? resource.error))) : '')} retry={data.ledger.refresh} />
     {total ? <>
       <ThemedText>{t('earned')} · {money(total.earned, currency)}</ThemedText>
       <ThemedText>{t('ledgerReceived')} · {money(total.received, currency)}</ThemedText>
@@ -179,7 +144,8 @@ export function LedgerPanel({ data, shifts, advances, policy, today, period, pay
         onPress={() => policy.method === 'monthly' && !scheduledDays(today, today, policy.weekdays) ? setModal('rest') : saveCredit()} /> : null}
       {policy?.method === 'commission' ? <>
         <Field label={t('ledgerSales')} value={sale} keyboardType="decimal-pad" onChangeText={setSale} />
-        <ThemedText>{policy.amount / 100}% · {money(saleAmount === null ? 0 : minorCommission(saleAmount, policy.amount), currency)}</ThemedText>
+        <ThemedText>{(credit?.method === 'commission' ? credit.snapshot.rate : policy.amount) / 100}% · {money(saleAmount === null ? 0 : minorCommission(saleAmount, credit?.method === 'commission' ? credit.snapshot.rate : policy.amount), currency)}</ThemedText>
+        {sale.trim() && saleAmount === null ? <StateCard error={t('payrollInvalidAmount')} /> : null}
         <Button tone="primary" label={credit ? t('ledgerCorrect') : t('save')} disabled={busy || saleAmount === null || (!!credit && credit.method !== 'commission')}
           onPress={() => credit ? setModal('correction') : saveCredit()} />
       </> : null}

@@ -1,6 +1,6 @@
 import { addCalendarDays, workDate } from '../datetime';
 import { containsDate, payrollPeriod, summarizePayroll, type DateRange } from './index';
-import { scheduledDays, type Currency } from '../../../functions/src/payroll';
+import { currencies, parseMinor, scheduledDays, type Currency } from '../../../functions/src/payroll';
 import type { Shift } from '../../types/shift';
 import type { Advance } from '../../types/advance';
 
@@ -36,6 +36,15 @@ export function paymentPeriod(date: string, schedule: Schedule): DateRange {
   return { start, end: addCalendarDays(start, 14) };
 }
 
+export function parseCommissionSales(input: string, currency: Currency) {
+  const value = input.trim();
+  const grouped = /^\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:[.,]\d+)?$/.test(value);
+  const normalized = grouped ? value.replace(/[ \u00a0\u202f]/g, '') : value;
+  const precision = currencies[currency];
+  const zero = precision ? /^0+(?:[.,]0{1,2})?$/.test(normalized) : /^0+$/.test(normalized);
+  return zero ? 0 : parseMinor(normalized, currency);
+}
+
 export function minorCommission(sales: number, basisPoints: number) {
   if (!Number.isSafeInteger(sales) || sales < 0 || sales > 1_000_000_000_000 ||
       !Number.isInteger(basisPoints) || basisPoints < 0 || basisPoints > 10000) throw new Error('AMOUNT');
@@ -54,10 +63,20 @@ export function monthlyAttendance(date: string, period: DateRange, weekdays: num
 export function ledgerSummary(ledger: Ledger, shifts: readonly Shift[], advances: readonly Advance[], range: DateRange, currency: Currency) {
   const legacy = summarizePayroll(shifts, advances, { start: '0001-01-01', end: '9999-12-31' }, currency);
   const dates = new Map(legacy.earningsByDate);
+  const workedDates = new Set(dates.keys());
   for (const row of ledger.credits) if (!row.voided && row.currency === currency) {
     dates.set(row.date, (dates.get(row.date) ?? 0n) + BigInt(row.amount));
+    if (!row.snapshot.restDay) workedDates.add(row.date);
   }
-  const earned = [...dates].reduce((sum, [date, amount]) => sum + (containsDate(range, date) ? amount : 0n), 0n);
+  const earningsByDate = new Map<string, bigint>();
+  let earned = 0n;
+  let days = 0;
+  for (const [date, amount] of dates) {
+    if (!containsDate(range, date)) continue;
+    earningsByDate.set(date, amount);
+    earned += amount;
+    if (workedDates.has(date)) days++;
+  }
   const payments = ledger.payments.filter(row => !row.voided && row.currency === currency);
   const received = payments.reduce((sum, row) => sum + (containsDate(range, workDate(Date.parse(row.at))) ? BigInt(row.amount) : 0n), 0n);
   for (const row of payments) for (const allocation of row.allocations) {
@@ -72,7 +91,7 @@ export function ledgerSummary(ledger: Ledger, shifts: readonly Shift[], advances
     return { date, amount: balance - applied };
   });
   const sum = (predicate: (date: string) => boolean) => available.reduce((total, item) => total + (predicate(item.date) ? item.amount : 0n), 0n);
-  return { earned, received, available, previous: sum(date => date < range.start),
+  return { earned, days, earningsByDate, received, available, previous: sum(date => date < range.start),
     outstanding: sum(() => true) - deduction, currentOutstanding: sum(date => containsDate(range, date)) - (deduction > 0n ? deduction : 0n) };
 }
 

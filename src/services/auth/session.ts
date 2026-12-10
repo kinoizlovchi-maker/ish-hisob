@@ -34,6 +34,16 @@ export interface AuthState {
   available: boolean;
   busy: boolean;
   error: string;
+  errorLabel?: AuthErrorLabel;
+}
+
+type AuthErrorLabel = 'authNetwork' | 'authProviderDisabled' | 'authGoogleUnavailable';
+
+function errorLabel(error: unknown, provider?: 'email' | 'google' | 'apple'): AuthErrorLabel | undefined {
+  if (!error || typeof error !== 'object' || !('code' in error)) return undefined;
+  if (error.code === 'auth/network-request-failed') return 'authNetwork';
+  if (error.code === 'auth/operation-not-allowed') return provider === 'google' ? 'authGoogleUnavailable' : 'authProviderDisabled';
+  return undefined;
 }
 
 function message(error: unknown): string {
@@ -55,7 +65,7 @@ function message(error: unknown): string {
       return 'Internet aloqasini tekshirib, qayta urinib ko‘ring.';
 
     case 'auth/operation-not-allowed':
-      return 'Firebase loyihasida Google orqali kirishni yoqish kerak.';
+      return 'Firebase loyihasida tanlangan kirish usuli yoqilmagan.';
     case 'PLAY_SERVICES_NOT_AVAILABLE':
       return 'Google Play Services mavjud emas yoki yangilanishi kerak.';
     case '10':
@@ -82,10 +92,10 @@ export function createAuthSession(open: () => Promise<AuthPort | null>) {
     for (const listener of listeners) listener();
   }
 
-  function finish(user: AuthUser | null, error = '') {
+  function finish(user: AuthUser | null, error = '', label?: AuthErrorLabel) {
     if (user) guest = false;
     publish({ mode: user ? 'authenticated' : guest ? 'guest' : 'choose',
-      user, available: port !== null, busy: false, error });
+      user, available: port !== null, busy: false, error, ...(label ? { errorLabel: label } : {}) });
   }
 
   function isSignedOutUser(user: AuthUser | null) {
@@ -128,25 +138,27 @@ export function createAuthSession(open: () => Promise<AuthPort | null>) {
     return boot;
   }
 
-  async function authenticate(action: (adapter: AuthPort) => Promise<AuthUser | null>) {
+  async function authenticate(action: (adapter: AuthPort) => Promise<AuthUser | null>, provider: 'email' | 'google' | 'apple') {
     if (!port || operation || (state.mode !== 'guest' && state.mode !== 'choose')) return;
     operation = 'login';
     publish({ ...state, busy: true, error: '' });
     let error = '';
+    let label: AuthErrorLabel | undefined;
     let authenticated: AuthUser | null = null;
     try {
       authenticated = await action(port);
     } catch (cause) {
       error = message(cause);
+      label = errorLabel(cause, provider);
     } finally {
       if (authenticated) signedOutUser = null;
       operation = undefined;
-      finish(authenticated ?? readCurrent(), error);
+      finish(authenticated ?? readCurrent(), error, label);
     }
   }
 
   const signIn = (provider: 'google' | 'apple' = 'google') =>
-    authenticate(adapter => provider === 'apple' ? adapter.signInApple?.() ?? Promise.resolve(null) : adapter.signIn());
+    authenticate(adapter => provider === 'apple' ? adapter.signInApple?.() ?? Promise.resolve(null) : adapter.signIn(), provider);
 
   const resendAfter = new Map<string, number>();
   const identity = (user: AuthUser) => JSON.stringify([user.projectId, user.uid]);
@@ -155,9 +167,10 @@ export function createAuthSession(open: () => Promise<AuthPort | null>) {
     operation = 'login';
     publish({ ...state, busy: true, error: '' });
     let error = '';
+    let label: AuthErrorLabel | undefined;
     try { await action(port); return true; }
-    catch (cause) { error = message(cause); return false; }
-    finally { operation = undefined; finish(readCurrent(), error); }
+    catch (cause) { error = message(cause); label = errorLabel(cause, 'email'); return false; }
+    finally { operation = undefined; finish(readCurrent(), error, label); }
   }
 
   async function reauthenticate(deletion = false, password?: string) {
@@ -203,7 +216,7 @@ export function createAuthSession(open: () => Promise<AuthPort | null>) {
         const user = await adapter.emailSignIn?.(email, password, name) ?? null;
         if (name !== undefined && user) resendAfter.set(identity(user), Date.now() + 60_000);
         return user;
-      }),
+      }, 'email'),
     resetPassword: (email: string) => emailAction(async adapter => {
       if (state.mode === 'authenticated' || !adapter.resetPassword) throw new AuthError('Email autentifikatsiyasi mavjud emas.');
       await adapter.resetPassword(email);

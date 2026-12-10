@@ -3,7 +3,10 @@ import { View } from 'react-native';
 import { Button, Field, Sheet, StateCard, layout } from '@/components/ui/primitives';
 import { ThemedText } from '@/components/themed-text';
 import { useI18n } from '@/localization/preferences';
-import { shiftEarnings } from '@/core/payroll';
+import { currencies, parseMinor } from '../../functions/src/payroll';
+import { payrollFailure } from '@/core/payroll/errors';
+import { newRecordId } from '@/data/storage/ids';
+import { shiftEarnings, variableAmount } from '@/core/payroll';
 import { extendShift, shiftCooldownSeconds, workedMilliseconds } from '@/core/shifts';
 import type { ShiftChange } from '@/data/repositories/contracts';
 import type { Shift } from '@/types/shift';
@@ -78,5 +81,49 @@ export function ShiftExtension({ shift, records, save, close }: {
     <StateCard error={error} />
     <Button tone="primary" label={t('confirm')} busy={busy} disabled={!minutes} onPress={() => void confirm(previousEnd)} />
     <Button label={t('cancel')} disabled={busy} onPress={close} />
+  </Sheet>;
+}
+
+export function VariableAmountEditor({ shift, save, close }: {
+  shift: Shift;
+  save: (change: { shiftId: string; id: string; expectedRevision: number; amount: number }) => Promise<unknown>;
+  close: () => void;
+}) {
+  const { t, date, money } = useI18n();
+  const currency = shift.payroll?.currency ?? 'UZS';
+  const before = variableAmount(shift) ?? 0;
+  const [input, setInput] = useState(String(before / 10 ** currencies[currency]));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const lock = useRef(false);
+  const request = useRef<{ id: string; amount: number } | null>(null);
+  const amount = parseMinor(input, currency);
+
+  async function confirm(value: number) {
+    if (lock.current) return;
+    lock.current = true;
+    setBusy(true);
+    setError('');
+    if (request.current?.amount !== value) request.current = { id: newRecordId(), amount: value };
+    try {
+      await save({ shiftId: shift.id, id: request.current.id, expectedRevision: shift.variableAmountEdits?.length ?? 0, amount: value });
+      close();
+    } catch (cause) {
+      setError(t(payrollFailure(cause, 'shift')));
+    } finally {
+      lock.current = false;
+      setBusy(false);
+    }
+  }
+
+  return <Sheet title={t('variableAmountEdit')} busy={busy} onClose={close}>
+    <ThemedText>{t('variableAmountBefore')} · {money(before, currency)}</ThemedText>
+    <Field label={t('amount') + ' · ' + currency} value={input} maxLength={20} keyboardType="decimal-pad" editable={!busy} onChangeText={setInput} />
+    {shift.variableAmountEdits?.map(edit => <ThemedText key={edit.id} type="small">
+      {date(edit.editedAt, { dateStyle: 'short', timeStyle: 'short' })} · {money(edit.previousAmount, currency)} → {money(edit.amount, currency)}
+    </ThemedText>)}
+    <StateCard error={error || (amount === null ? t('payrollInvalidAmount') : '')} />
+    <Button label={t('confirm')} tone="primary" busy={busy} disabled={amount === null || amount === before}
+      onPress={() => { if (amount !== null && amount !== before) void confirm(amount); }} />
   </Sheet>;
 }

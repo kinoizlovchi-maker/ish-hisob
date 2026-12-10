@@ -3,8 +3,28 @@
   "build": {
     "preview": {
       "environment": "preview",
-      "env": { "EXPO_PUBLIC_GPS_ENABLED": "false" },
+      "env": {
+        "EXPO_PUBLIC_FIREBASE_ENABLED": "false",
+        "EXPO_PUBLIC_GPS_ENABLED": "false",
+        "EXPO_PUBLIC_SQLCIPHER_ENABLED": "true",
+        "EXPO_PUBLIC_SQLCIPHER_CLEANUP_ENABLED": "false",
+        "EXPO_PUBLIC_BILLING_TEST_ENABLED": "false",
+        "EXPO_PUBLIC_ADS_TEST_ENABLED": "false",
+        "EXPO_PUBLIC_ADMOB_BUILD_CONFIGURED": "false",
+        "EXPO_PUBLIC_CLOUD_SYNC_ENABLED": "false"
+      },
       "android": { "buildType": "apk" }
+    },
+    "preview-online": {
+      "extends": "preview",
+      "env": {
+        "EXPO_PUBLIC_FIREBASE_ENABLED": "true",
+        "EXPO_PUBLIC_FIREBASE_ENV": "development",
+        "EXPO_PUBLIC_FIREBASE_DEV_PROJECT_ID": "ishhisob-ea2b3",
+        "EXPO_PUBLIC_GOOGLE_AUTH_ENABLED": "false"
+      },
+      "android": { "env": { "FIREBASE_CONFIG_PLATFORM": "android" } },
+      "ios": { "env": { "FIREBASE_CONFIG_PLATFORM": "ios" } }
     },
     "preview-offline": {
       "extends": "preview",

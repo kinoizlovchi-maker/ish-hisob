@@ -32,8 +32,16 @@ export function calendarMonth(year: number, month: number): DateRange {
   return { start: calendarDate(year, month, 1), end: calendarDate(year, month + 1, 0) };
 }
 
+export function variableAmount(shift: Shift): number | undefined {
+  if (shift.payroll?.method !== 'variable') return undefined;
+  return shift.variableAmountEdits?.[shift.variableAmountEdits.length - 1]?.amount ?? shift.payroll.amount;
+}
+
 export function shiftEarnings(shift: Shift): bigint {
-  return shift.endedAt ? payrollAmount(shift.payroll, shift.hourlyRate, workedMilliseconds(shift)) : 0n;
+  if (!shift.endedAt) return 0n;
+  const adjusted = variableAmount(shift);
+  if (adjusted !== undefined) return BigInt(adjusted);
+  return payrollAmount(shift.payroll, shift.hourlyRate, workedMilliseconds(shift));
 }
 
 export function summarizePayroll(shifts: readonly Shift[], advances: readonly Advance[], range: DateRange, currency: Currency = 'UZS') {

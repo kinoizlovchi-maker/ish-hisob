@@ -177,3 +177,30 @@ test('build without cipher closes the handle before key or schema statements', a
   assert.deepEqual(h.phases, ['version']);
   assert.equal(h.stats().closed, 1);
 });
+
+test('native adapter reproduces disabled-profile transaction failure and commits with SQLCipher configured', async () => {
+  const name = 'EXPO_PUBLIC_SQLCIPHER_ENABLED';
+  const previous = process.env[name];
+  const load = Module._load;
+  const model = harness();
+  const encryptedStorage = model.restart();
+  Module._load = function (request, ...args) {
+    if (request === '@react-native-async-storage/async-storage') return { getItem: async () => null };
+    if (request === './sqlcipher.native') return { encryptedStorage };
+    return load.call(this, request, ...args);
+  };
+  try {
+    const { localStorage } = require('../src/data/storage/asyncStorage.native');
+    const write = tx => tx.set('ishhisob:payroll-ledger:v1', 'encrypted adapter fixture');
+    process.env[name] = 'false';
+    await assert.rejects(localStorage.transaction(write), { code: 'SQLCIPHER_BUILD' });
+    process.env[name] = 'true';
+    await localStorage.transaction(write);
+    assert.equal(await model.restart().get('ishhisob:payroll-ledger:v1'), 'encrypted adapter fixture');
+    assert.equal(model.plain.has('ishhisob:payroll-ledger:v1'), false);
+  } finally {
+    Module._load = load;
+    if (previous === undefined) delete process.env[name];
+    else process.env[name] = previous;
+  }
+});

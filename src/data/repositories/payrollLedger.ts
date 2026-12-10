@@ -34,12 +34,15 @@ function decode(raw: string | null): Ledger {
   if (raw === null) return { version: 1, credits: [], payments: [], audit: [], reminders: {} };
   const row = parse(raw);
   if (!object(row) || row.version !== 1 || !Array.isArray(row.credits) || !row.credits.every(credit) ||
-    !Array.isArray(row.payments) || !row.payments.every(payment) || !Array.isArray(row.audit) ||
-    !row.audit.every(item => credit(item) || payment(item)) || !object(row.reminders) ||
-    !Object.entries(row.reminders).every(([currency, date]) => isCurrency(currency) && validDate(date)) ||
+    !Array.isArray(row.payments) || !row.payments.every(payment) ||
     new Set(row.credits.map(item => item.id)).size !== row.credits.length ||
     new Set(row.payments.map(item => item.id)).size !== row.payments.length) throw new Error('LEDGER_FORMAT');
-  return row as unknown as Ledger;
+  const unchanged = [...row.credits, ...row.payments].every(item => item.revision === 1 && !item.voided);
+  const audit = row.audit === undefined && unchanged ? [] : row.audit;
+  const reminders = row.reminders === undefined ? {} : row.reminders;
+  if (!Array.isArray(audit) || !audit.every(item => credit(item) || payment(item)) || !object(reminders) ||
+      !Object.entries(reminders).every(([currency, date]) => isCurrency(currency) && validDate(date))) throw new Error('LEDGER_FORMAT');
+  return { version: 1, credits: row.credits, payments: row.payments, audit, reminders };
 }
 
 export function createPayrollLedger(storage: KeyValue) {

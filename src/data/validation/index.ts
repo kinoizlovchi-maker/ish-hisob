@@ -55,7 +55,21 @@ export function validShift(value: unknown): value is Shift {
     (value.closedAt === undefined || (iso(value.closedAt) && value.endedAt !== null)) &&
     (value.extensions === undefined || (Array.isArray(value.extensions) && value.extensions.every(entry =>
       object(entry) && iso(entry.previousEnd) && iso(entry.newEnd) && iso(entry.editedAt) && entry.newEnd > entry.previousEnd))) &&
+    (value.variableAmountEdits === undefined || (value.endedAt !== null && object(value.payroll) && value.payroll.method === 'variable' &&
+      Array.isArray(value.variableAmountEdits) && validVariableEdits(value.variableAmountEdits, value.payroll.amount))) &&
     (value.workplaceSnapshot === undefined || validWorkplaceSnapshot(value.workplaceSnapshot));
+}
+
+function validVariableEdits(entries: unknown[], originalAmount: unknown) {
+  const ids = new Set<string>();
+  let previous = originalAmount;
+  for (const entry of entries) {
+    if (!object(entry) || !validId(entry.id) || ids.has(entry.id) || !iso(entry.editedAt) ||
+        entry.previousAmount !== previous || !positiveInteger(entry.amount) || entry.amount > 1_000_000_000_000 || entry.amount === previous) return false;
+    ids.add(entry.id);
+    previous = entry.amount;
+  }
+  return entries.length > 0;
 }
 
 export function validAdvance(value: unknown): value is Advance {

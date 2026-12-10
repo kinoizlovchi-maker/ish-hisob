@@ -68,7 +68,7 @@ export function finishShift(shifts: readonly Shift[], id: string, end: Date, now
 }
 
 export function extendShift(shifts: readonly Shift[], shift: Shift, end: Date, now: Date): Shift {
-  if (!shift.endedAt || workDate(Date.parse(shift.startedAt)) !== workDate(now)) {
+  if (!shift.endedAt || workDate(Date.parse(shift.endedAt)) !== workDate(now)) {
     throw new Error('Faqat bugungi yakunlangan smenani tahrirlash mumkin.');
   }
   if (end.getTime() <= Date.parse(shift.endedAt)) throw new Error('Qo‘shimcha vaqt musbat bo‘lishi kerak.');
