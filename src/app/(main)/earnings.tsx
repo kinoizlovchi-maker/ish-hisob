@@ -1,3 +1,4 @@
+import { ledgerSummary, paymentPeriod } from '@/core/payroll/ledger';
 import { estimatePayroll, policyPeriod } from '@/core/payroll/policy';
 import { setupCopy } from '@/features/onboarding/copy';
 import { usePersonalPayroll } from '@/features/onboarding/context';
@@ -16,8 +17,8 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { ShiftDetail } from '@/components/shift-detail';
 import { ThemedText } from '@/components/themed-text';
 import { Badge, Button, Field, IconButton, PageHeading, Panel, SectionTitle, Sheet, StateCard, layout } from '@/components/ui/primitives';
-import { addCalendarDays, isCalendarDate, workDate } from '@/core/datetime';
-import { containsDate, summarizePayroll, type DateRange } from '@/core/payroll';
+import { addCalendarDays, calendarParts, isCalendarDate, workDate } from '@/core/datetime';
+import { calendarMonth, containsDate, summarizePayroll, type DateRange } from '@/core/payroll';
 import { useScopedWorkData } from '@/data/state/context';
 import { useTheme } from '@/hooks/use-theme';
 import { useWorkDate } from '@/hooks/use-work-date';
@@ -45,6 +46,8 @@ export default function EarningsScreen() {
   const advances = useWorkRecords(data.advances);
   const settings = useWorkRecords(data.settings);
   const [anchor, setAnchor] = useState<string>();
+  const ledger = useWorkRecords(data.ledger);
+  const [rangeMode, setRangeMode] = useState<'period' | 'daily' | 'weekly' | 'monthly'>('period');
   const [weekly, setWeekly] = useState(false);
   const [filter, setFilter] = useState<DateRange>();
   const [draft, setDraft] = useState<DateRange>();
@@ -54,37 +57,43 @@ export default function EarningsScreen() {
   const current = policyPeriod(today, policy, payday);
   const period = useMemo(() => policyPeriod(anchor ?? today, policy, payday), [anchor, today, payday, policy]);
   const estimate = policy && currency === policy.currency && period.start === current.start ? estimatePayroll(policy, period) : null;
-  const range = filter && containsDate(period, filter.start) && containsDate(period, filter.end) ? filter : period;
+  const focus = anchor ?? today;
+  const month = calendarParts(focus);
+  const range = useMemo(() => filter ?? (rangeMode === 'daily' ? { start: focus, end: focus }
+    : rangeMode === 'weekly' ? paymentPeriod(focus, { frequency: 'weekly', payday: 0 })
+    : rangeMode === 'monthly' ? calendarMonth(month.year, month.month) : period), [filter, focus, month.month, month.year, period, rangeMode]);
+  const combined = !org && ledger.data ? ledgerSummary(ledger.data, shifts.data?.records ?? [], advances.data?.records ?? [], range, currency) : null;
+  const credits = !org ? ledger.data?.credits.filter(row => !row.voided && row.currency === currency && containsDate(range, row.date)) ?? [] : [];
+  const payments = !org ? ledger.data?.payments.filter(row => !row.voided && row.currency === currency && containsDate(range, workDate(Date.parse(row.at)))) ?? [] : [];
   const summary = useMemo(() => summarizePayroll(shifts.data?.records ?? [], advances.data?.records ?? [], range, currency),
     [shifts.data, advances.data, range, currency]);
   const history = useMemo(() => (shifts.data?.records ?? [])
     .filter(record => record.endedAt !== null && (record.payroll?.currency ?? 'UZS') === currency && containsDate(range, workDate(new Date(record.startedAt))))
     .sort((a, b) => b.startedAt.localeCompare(a.startedAt)), [shifts.data, range, currency]);
-  const ready = !!shifts.data && !!advances.data && !!settings.data;
-  const failed = !!(shifts.error || advances.error || settings.error);
+  const ready = !!shifts.data && !!advances.data && !!settings.data && (!!org || !!ledger.data);
+  const failed = !!(shifts.error || advances.error || settings.error || (!org && ledger.error));
   const issueCount = (shifts.data?.recovery.length ?? 0) + (advances.data?.recovery.length ?? 0);
 
   async function exportReport(format: 'pdf' | 'xlsx') {
-    if (!ready || exporting || !canExport) return;
+    if (!ready || exporting || !canExport || (!org && !ledger.data)) return;
     setExporting(true);
     setReportError(false);
     try {
       await shareReport(format, payrollTable(shifts.data?.records ?? [], advances.data?.records ?? [], range, {
         title: t('earnings'), date: t('date'), start: t('startTime'), end: t('endTime'), rate: t('rate'),
         earned: t('earned'), advances: t('advances'), balance: t('balance'), worked: t('worked'), shifts: t('ledger'), amount: t('amount'), note: t('note'),
-      }, locale, currency));
+      }, locale, currency, !org && ledger.data ? { ledger: ledger.data, paymentLabel: t('ledgerReceived'), creditLabel: t('workedDay'), previousLabel: t('ledgerPrevious') } : undefined));
     } catch { setReportError(true); } finally { setExporting(false); }
   }
 
   function move(direction: -1 | 1) {
-    setAnchor(direction === -1 ? addCalendarDays(period.start, -1) : addCalendarDays(period.end, 1));
+    setAnchor(direction === -1 ? addCalendarDays(range.start, -1) : addCalendarDays(range.end, 1));
     setFilter(undefined);
   }
 
   function saveFilter() {
     if (!draft) return;
-    if (!isCalendarDate(draft.start) || !isCalendarDate(draft.end) || draft.start > draft.end ||
-        !containsDate(period, draft.start) || !containsDate(period, draft.end)) {
+    if (!isCalendarDate(draft.start) || !isCalendarDate(draft.end) || draft.start > draft.end) {
       setFilterError(true);
       return;
     }
@@ -121,26 +130,39 @@ export default function EarningsScreen() {
           <Panel>
             <View style={layout.between}>
               <IconButton label={t('previousPeriod')} onPress={() => move(-1)}><ChevronLeft size={18} color={theme.text} /></IconButton>
-              <ThemedText type="smallBold" style={[layout.grow, styles.center]}>{date(period.start, { dateStyle: 'short' })} – {date(period.end, { dateStyle: 'short' })}</ThemedText>
-              <IconButton label={t('nextPeriod')} onPress={() => move(1)} disabled={period.end >= current.end}><ChevronRight size={18} color={theme.text} /></IconButton>
+              <ThemedText type="smallBold" style={[layout.grow, styles.center]}>{date(range.start, { dateStyle: 'short' })} – {date(range.end, { dateStyle: 'short' })}</ThemedText>
+              <IconButton label={t('nextPeriod')} onPress={() => move(1)} disabled={range.end >= today}><ChevronRight size={18} color={theme.text} /></IconButton>
             </View>
+            <View style={layout.wrap}>{(['period', 'daily', 'weekly', 'monthly'] as const).map(mode => <Button key={mode}
+              label={mode === 'weekly' ? t('ledgerWeekly') : mode === 'period' ? t('period') : setupCopy(language)(mode)}
+              selected={!filter && mode === rangeMode} onPress={() => { setFilter(undefined); setRangeMode(mode); }} />)}</View>
             {filter ? <Badge active label={date(range.start, { dateStyle: 'short' }) + ' – ' + date(range.end, { dateStyle: 'short' })} /> : null}
           </Panel>
           {!org ? <View style={layout.wrap}>{(['UZS', 'USD', 'EUR'] as const).map(unit => <Button key={unit} label={unit} selected={unit === currency} onPress={() => selectCurrency(unit)} />)}</View> : null}
-          <StateCard loading={!ready && !failed} error={failed ? t('workError') : ''} retry={data.refresh} />
+          <StateCard loading={!ready && !failed} error={failed ? t('workError') : ''} retry={() => { void data.refresh(); if (!org) void data.ledger.refresh(); }} />
           {settings.data?.needsReview || issueCount ? <Badge label={t('recovery')} /> : null}
           {ready ? <>
             <Panel style={{ backgroundColor: theme.hero, borderColor: theme.hero }}>
               <ThemedText type="smallBold" themeColor="heroMuted">{t('balance')}</ThemedText>
-              <ThemedText themeColor="heroText" style={styles.balance}>{money(summary.remaining)}</ThemedText>
+              <ThemedText themeColor="heroText" style={styles.balance}>{money(combined?.currentOutstanding ?? summary.remaining)}</ThemedText>
             </Panel>
             <Panel>
-              <Stat label={t('earned')} value={money(summary.earnings)} />
+              <Stat label={t('earned')} value={money(combined?.earned ?? summary.earnings)} />
+              {combined ? <>
+                <Stat label={t('ledgerReceived')} value={money(combined.received)} />
+                <Stat label={t('ledgerPrevious')} value={money(combined.previous)} />
+                <Stat label={t('workedDay')} value={String(credits.filter(row => row.method !== 'commission').length)} />
+              </> : null}
               {estimate !== null ? <Stat label={setupCopy(language)('estimate')} value={money(estimate)} /> : null}
               <Stat label={t('advanceTotal')} value={money(summary.advancesTotal)} />
               <Stat label={t('worked')} value={duration(summary.workedMs)} />
               <Stat label={t('days')} value={String(summary.days)} />
             </Panel>
+            {credits.length || payments.length ? <Panel>
+              <SectionTitle>{t('smartLedger')}</SectionTitle>
+              {credits.map(row => <Stat key={row.id} label={row.date + ' · ' + t(row.method === 'commission' ? 'commission' : 'workedDay')} value={money(row.amount)} />)}
+              {payments.map(row => <Stat key={row.id} label={date(row.at) + ' · ' + t('ledgerReceived')} value={money(row.amount)} />)}
+            </Panel> : null}
             <Panel>
               <SectionTitle>{t('chart')}</SectionTitle>
               <View style={layout.wrap}>

@@ -9,6 +9,7 @@ import { personalSetup } from '@/features/onboarding/storage';
 import { EmailForm } from '@/features/onboarding/email-form';
 import { setupCopy } from '@/features/onboarding/copy';
 import { track } from '@/features/telemetry/runtime';
+import { initialEmailMode, leaveAuthScreen } from '@/services/auth/navigation';
 import { authSession, useAuth } from '@/services/auth';
 
 export default function LoginScreen() {
@@ -21,7 +22,7 @@ export default function LoginScreen() {
   const privacyUrl = process.env.EXPO_PUBLIC_PRIVACY_POLICY_URL;
   const termsUrl = process.env.EXPO_PUBLIC_TERMS_URL;
   const [openGuest, setOpenGuest] = useState(false);
-  if (auth.mode === 'authenticated' || (auth.mode === 'guest' && (openGuest || intent !== 'account'))) return <Redirect href="/" />;
+  if (leaveAuthScreen(auth.mode, openGuest)) return <Redirect href="/" />;
 
   function signIn(provider: 'google' | 'apple') {
     void authSession.signIn(provider).then(() => {
@@ -44,7 +45,7 @@ export default function LoginScreen() {
             busy={auth.busy} disabled={!authSession.googleAvailable()} onPress={() => signIn('google')} />
           {authSession.appleAvailable() ? <Button label={t('apple')} disabled={auth.busy} onPress={() => signIn('apple')} /> : null}
           {!authSession.googleAvailable() ? <ThemedText type="small" themeColor="textSecondary">{t('authGoogleUnavailable')}</ThemedText> : null}
-          {authSession.emailAvailable() ? <EmailForm /> : null}
+          <EmailForm key={intent} initialMode={initialEmailMode(intent)} />
           {auth.error ? <ThemedText type="small" accessibilityRole="alert" themeColor="danger">
             {language === 'uz' ? auth.error : t('workError')}
           </ThemedText> : null}

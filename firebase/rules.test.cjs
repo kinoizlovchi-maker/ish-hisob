@@ -85,4 +85,8 @@ test('all client writes stay closed, including owner writes and role changes', a
   await assertFails(updateDoc(doc(owner, org + '/advances/a1'), { amount: 999 }));
   await assertFails(deleteDoc(doc(owner, org + '/advances/a1')));
   await assertFails(setDoc(doc(owner, org + '/auditLogs/new'), { action: 'unauthorized' }));
+  for (const entity of ['attendance', 'commission', 'payments', 'reminders']) {
+    await assertFails(setDoc(doc(employee, personal + '/' + entity + '/new'), { subjectUid: 'ali', amount: 100 }));
+    await assertFails(getDoc(doc(employee, personal + '/' + entity + '/new')));
+  }
 });

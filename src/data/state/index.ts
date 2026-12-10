@@ -1,3 +1,5 @@
+import type { Ledger } from '@/core/payroll/ledger';
+import { createPayrollLedger } from '../repositories/payrollLedger';
 import type { PayrollPolicy } from '@/core/payroll/policy';
 import { setupRepository } from '@/features/onboarding/storage';
 import { syncRequested } from '@/config/sync';
@@ -88,6 +90,7 @@ export interface GuestTransfer {
   advances: AdvanceRecord[];
   workplace: WorkplaceRecord | null;
   payday: number | null;
+  payrollLedger?: Ledger;
 }
 
 export function createScopedWorkData(account: AccountIdentity | null, organizationId?: string, onOrganizationDenied?: () => void, cloudAllowed = true) {
@@ -99,6 +102,16 @@ export function createScopedWorkData(account: AccountIdentity | null, organizati
     accountRepositories.set(prefix, repositories);
   }
   const target = repositories;
+  const ledgerRepository = createPayrollLedger(prefix ? scopeStorage(localStorage, prefix) : localStorage);
+  const ledger = createResource(ledgerRepository.load);
+  const changeLedger = (operation: (draft: Awaited<ReturnType<typeof ledgerRepository.load>>,
+    readRecords: () => Promise<{ shifts: readonly ShiftRecord[]; advances: readonly AdvanceRecord[] }>) => boolean | Promise<boolean>) =>
+    ledger.mutate(() => ledgerRepository.mutate((draft, storage) => operation(draft, async () => {
+      const local = createLocalRepositories(storage);
+      const [shifts, advances] = await Promise.all([local.shifts.load(), local.advances.load()]);
+      if (shifts.recovery.length || advances.recovery.length) throw new Error('LEDGER_SOURCE_RECOVERY');
+      return { shifts: shifts.records, advances: advances.records };
+    })));
   let sync: Sync | undefined;
   const data = createWorkData(target, () => sync);
   if (account && cloudAllowed && syncRequested(account)) {
@@ -117,7 +130,12 @@ export function createScopedWorkData(account: AccountIdentity | null, organizati
         guestRepositories.shifts.load(), guestRepositories.advances.load(), gpsEnabled ? guestRepositories.workplace.load() : undefined,
         guestRepositories.settings.load(), target.shifts.load(), target.advances.load(), gpsEnabled ? target.workplace.load() : undefined, target.settings.load(),
       ]);
+    const sourceLedger = await createPayrollLedger(localStorage).load();
+    const currentLedger = await ledgerRepository.load();
+    const hasLedger = sourceLedger.credits.length || sourceLedger.payments.length || sourceLedger.audit.length;
+    const payrollLedger = hasLedger && JSON.stringify(sourceLedger) !== JSON.stringify(currentLedger) ? sourceLedger : undefined;
     return {
+      payrollLedger,
       shifts: guestShifts.records.filter(row => row.endedAt !== null && !targetShifts.records.some(target => target.id === 'guest-' + row.id))
         .map(row => ({ ...row, id: 'guest-' + row.id })),
       advances: guestAdvances.records.filter(row => !targetAdvances.records.some(target => target.id === 'guest-' + row.id))
@@ -139,10 +157,26 @@ export function createScopedWorkData(account: AccountIdentity | null, organizati
       }
       existing.push(row);
     }
+    if (plan.payrollLedger && (sync || !localStorage.transaction)) throw new Error('LEDGER_TRANSFER_REQUIRES_OFFLINE_SQLCIPHER');
     if (!sync && localStorage.transaction) {
       await localStorage.transaction(async storage => {
-        const ledger = createLocalRepositories(scopeStorage(storage, prefix));
+        const scoped = scopeStorage(storage, prefix);
+        const ledger = createLocalRepositories(scoped);
         const assertSession = () => { if (!stillAuthorized()) throw new Error('Hisob o‘zgardi.'); };
+        if (plan.payrollLedger) {
+          const source = plan.payrollLedger;
+          const payroll = createPayrollLedger(scoped);
+          const accountAdvances = await ledger.advances.load();
+          await payroll.mutate(draft => {
+            if (JSON.stringify(draft) === JSON.stringify(source)) return false;
+            if (draft.credits.length || draft.payments.length || draft.audit.length ||
+              existing.some(row => !plan.shifts.some(imported => imported.id === row.id)) ||
+              accountAdvances.records.some(row => !plan.advances.some(imported => imported.id === row.id))) throw new Error('LEDGER_TRANSFER_CONFLICT');
+            Object.assign(draft, source);
+            assertSession();
+            return true;
+          });
+        }
         for (const row of plan.shifts) { assertSession(); await ledger.importShift(row); }
         for (const row of plan.advances) { assertSession(); await ledger.importAdvance(row); }
         if (plan.payday !== null && !(await ledger.settings.load()).current.updatedAt) {
@@ -154,7 +188,7 @@ export function createScopedWorkData(account: AccountIdentity | null, organizati
       if (plan.workplace && gpsEnabled && stillAuthorized() && !(await target.workplace.load()).current && stillAuthorized()) {
         await data.saveWorkplace('guest-' + plan.workplace.id, plan.workplace);
       }
-      await data.refresh(gpsEnabled);
+      await Promise.all([data.refresh(gpsEnabled), ledger.refresh()]);
       return;
     }
     for (const row of plan.shifts) {
@@ -188,7 +222,7 @@ export function createScopedWorkData(account: AccountIdentity | null, organizati
     const [shifts, advances, workplaces, settings] = await Promise.all([
       target.shifts.load(), target.advances.load(), gpsEnabled ? history : withStorageDeadline(history, 1500).catch(() => null), target.settings.load(),
     ]);
-    return { schemaVersion: 1, source: 'local', exportedAt: new Date().toISOString(), shifts, advances,
+    return { schemaVersion: 1, source: 'local', exportedAt: new Date().toISOString(), shifts, advances, payrollLedger: await ledgerRepository.load(),
       workplaces: workplaces ?? [], ...(workplaces === null ? { workplacesUnavailable: true } : {}), settings };
   }
 
@@ -199,7 +233,7 @@ export function createScopedWorkData(account: AccountIdentity | null, organizati
     return data.saveShift(change);
   }
 
-  return { ...data, saveShift, sync, guestTransfer, transferGuest, exportLocal, workplaceHistory: target.workplace.history };
+  return { ...data, ledger, changeLedger, saveShift, sync, guestTransfer, transferGuest, exportLocal, workplaceHistory: target.workplace.history };
 }
 
 export type WorkData = ReturnType<typeof createScopedWorkData>;

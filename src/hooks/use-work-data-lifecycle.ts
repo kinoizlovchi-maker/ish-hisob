@@ -10,6 +10,7 @@ export function useWorkDataLifecycle(workData: WorkData) {
     const refresh = () => {
       refreshWorkDate();
       void workData.refresh(gpsEnabled);
+      void workData.ledger.refresh();
       workData.sync?.start();
     };
     const subscription = AppState.addEventListener('change', (state) => {

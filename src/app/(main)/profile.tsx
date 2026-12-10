@@ -94,13 +94,14 @@ export default function ProfileScreen() {
     void run(async () => {
       const plan = await data.guestTransfer();
       if (!sameUser()) return;
-      if (!plan.shifts.length && !plan.advances.length && !plan.workplace && plan.payday === null) {
+      if (!plan.shifts.length && !plan.advances.length && !plan.workplace && plan.payday === null && !plan.payrollLedger) {
         setNotice(t('importEmpty'));
         return;
       }
       Alert.alert(t('importGuest'), [
         t('ledger') + ' · ' + plan.shifts.length, t('advances') + ' · ' + plan.advances.length,
         t('workPlace') + ' · ' + Number(!!plan.workplace), t('period') + ' · ' + Number(plan.payday !== null),
+        plan.payrollLedger ? t('smartLedger') + ' · ' + (plan.payrollLedger.credits.length + plan.payrollLedger.payments.length) : '',
         t('importMessage'), data.sync ? t('importQueue') : '',
       ].filter(Boolean).join('\n'), [
         { text: t('cancel'), style: 'cancel' },
@@ -182,8 +183,7 @@ export default function ProfileScreen() {
             void run(async () => { if (await authSession.linkApple()) setNotice(t('saved')); });
           }} /> : null}
           <Button tone="destructive" label={t('logOut')} disabled={busy} onPress={() => { if (user) selectOrganization(user); void authSession.signOut(); }} />
-        </> : auth.available && (authSession.emailAvailable() || authSession.googleAvailable() || authSession.appleAvailable()) ? <Button tone="primary" label={t('authRegister')} onPress={() => router.push({ pathname: '/login', params: { intent: 'account' } })} />
-          : <ThemedText type="small" themeColor="textSecondary">{t('noFirebase')}</ThemedText>}
+        </> : <View style={layout.wrap}><Button tone="primary" label={t('authLogin')} onPress={() => router.push({ pathname: '/login' })} /><Button label={t('authRegister')} onPress={() => router.push({ pathname: '/login', params: { intent: 'register' } })} /></View>}
         {!user ? <ThemedText type="small">{t('authProtect')}</ThemedText> : null}
         {auth.error ? <StateCard error={language === 'uz' ? auth.error : t('workError')} /> : null}
       </Panel>
@@ -218,6 +218,7 @@ export default function ProfileScreen() {
         <View style={layout.row}>
           <Clock3 size={18} color={theme.accent} />
           <ThemedText type="small" style={layout.grow}>{t('rate')} · {personalPayroll && !organization ? personalPayroll.method === 'variable' ? setupCopy(language)('variable') :
+            personalPayroll.method === 'commission' ? (personalPayroll.amount / 100) + '% · ' + t('commission') :
             money(personalPayroll.amount, personalPayroll.currency) + ' · ' + setupCopy(language)(personalPayroll.method) :
             money(DEFAULT_HOURLY_RATE) + ' / ' + t('durationHour')}</ThemedText>
         </View>

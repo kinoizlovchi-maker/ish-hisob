@@ -97,6 +97,18 @@ function harness({ legacy = [], existing = false, missingCipher = false } = {}) 
   };
 }
 
+test('Phase 13 ledger key migrates byte-for-byte and reopens without changing original records', async () => {
+  const ledgerKey = 'ishhisob:payroll-ledger:v1';
+  const raw = JSON.stringify({ version: 1, credits: [], payments: [], reminders: {}, audit: [] });
+  const device = harness({ legacy: [[ledgerKey, raw], [legacyKey, 'original']] });
+  const storage = device.restart();
+  assert.equal(await storage.get(ledgerKey), raw);
+  assert.equal(await storage.get(legacyKey), 'original');
+  assert.equal(await device.restart().get(ledgerKey), raw);
+  assert.equal(device.plain.get(ledgerKey), raw);
+  assert.equal(device.plain.size, 3);
+});
+
 test('fresh Android path, cipher validation before schema, single init and persistent key on reopen', async () => {
   const h = harness();
   const store = h.restart();

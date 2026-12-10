@@ -1,5 +1,6 @@
+import { LedgerPanel } from '@/features/payroll/ledger-panel';
 import { parseMinor } from '../../../functions/src/payroll';
-import { snapshotFor } from '@/core/payroll/policy';
+import { policyPeriod, snapshotFor } from '@/core/payroll/policy';
 import { useOrganizationScope } from '@/features/business/scope';
 import { usePersonalPayroll } from '@/features/onboarding/context';
 import { RenderBoundary } from '@/features/onboarding/render-boundary';
@@ -55,6 +56,8 @@ function HomeScreen() {
   const today = useWorkDate();
   const shifts = useWorkRecords(data.shifts);
   const advances = useWorkRecords(data.advances);
+  const settings = useWorkRecords(data.settings);
+  const payday = settings.data?.current.payday ?? 5;
   const workplace = useWorkRecords(data.workplace);
   const { label } = useWorkplaceLabel();
   const [selectedDay, selectDay] = useState<string | null>(null);
@@ -75,6 +78,8 @@ function HomeScreen() {
   }, [shiftRecords]);
   const records = shiftRecords ?? [];
   const active = activeShift(records);
+  const attendanceMode = policy?.method === 'daily' || policy?.method === 'monthly' || policy?.method === 'commission';
+  const ledger = useWorkRecords(data.ledger);
   const status = shiftStatus(records, today);
   const cooldownUntil = active ? 0 : shiftCooldownUntil(records);
   const ready = !!shifts.data && !!advances.data;
@@ -164,7 +169,7 @@ function HomeScreen() {
         <ThemedText type="small" themeColor="textSecondary" style={layout.grow}>{date(today, { dateStyle: 'full' })}</ThemedText>
         <SyncBadge sync={data.sync} />
       </View>
-      {ready ? (
+      {ready && organization ? (
         <Panel style={[styles.hero, { backgroundColor: theme.hero, borderColor: theme.hero }]}>
           <ThemedText type="smallBold" themeColor="heroMuted">{t('monthOverview')} · {date(first, { month: 'long', year: 'numeric' })}</ThemedText>
           <View>
@@ -178,7 +183,8 @@ function HomeScreen() {
         </Panel>
       ) : null}
       <StateCard loading={!ready && (shifts.loading || advances.loading)} error={shifts.error || advances.error ? t('workError') : ''} retry={() => data.refresh(gpsEnabled)} />
-      <Panel>
+      {!organization && ready ? <LedgerPanel data={data} shifts={records} advances={advances.data?.records ?? []} policy={policy} today={today} period={policy?.method === 'daily' ? { start: today, end: today } : policyPeriod(today, policy, payday)} payday={payday} /> : null}
+      {(!attendanceMode || active) ? <Panel>
         <View style={layout.between}>
           <View style={[layout.row, layout.grow]}><Clock3 size={19} color={theme.accent} /><SectionTitle>{t('shift')}</SectionTitle></View>
           <Badge active={!!active} label={t(active ? 'active' : status === 'completed' ? 'shiftDone' : 'noShift')} />
@@ -194,7 +200,7 @@ function HomeScreen() {
         {!active && !startAllowed ? <ThemedText type="small" themeColor="textSecondary">{t('organizationGpsBlocked')}</ThemedText> : null}
         <ShiftStartButton key={cooldownUntil} onPress={openPicker} disabled={(!active && !startAllowed) || !shifts.data || !!shifts.error}
           until={cooldownUntil} label={t(active ? 'shiftEnd' : 'shiftStart')} />
-      </Panel>
+      </Panel> : null}
       <Panel>
         <View style={layout.row}><CalendarDays size={18} color={theme.accent} /><SectionTitle>{t('calendar')}</SectionTitle></View>
         <View style={layout.between}>
@@ -210,14 +216,15 @@ function HomeScreen() {
             const key = calendarDate(year, month, number);
             const entries = indexed.get(key);
             const current = entries?.some(record => record.endedAt === null);
-            const label = t(current ? 'active' : entries?.length ? 'workedDay' : 'noShift');
+            const hasWork = !!entries?.length || ledger.data?.credits.some(row => row.date === key && !row.voided);
+            const label = t(current ? 'active' : hasWork ? 'workedDay' : 'noShift');
             return (
               <Pressable key={key} accessibilityRole="button" accessibilityLabel={date(key) + ', ' + label}
                 accessibilityState={{ selected: day === key }} onPress={() => selectDay(key)}
                 style={[styles.cell, styles.day, { backgroundColor: day === key ? theme.accentSurface : 'transparent',
                   borderColor: key === today ? theme.accent : 'transparent' }]}>
-                <ThemedText type={day === key || entries?.length ? 'smallBold' : 'small'} themeColor={entries?.length ? 'actionText' : 'textSecondary'}>{number}</ThemedText>
-                <View style={[styles.dot, { backgroundColor: current ? theme.accent : entries?.length ? theme.textSecondary : theme.border }]} />
+                <ThemedText type={day === key || hasWork ? 'smallBold' : 'small'} themeColor={hasWork ? 'actionText' : 'textSecondary'}>{number}</ThemedText>
+                <View style={[styles.dot, { backgroundColor: current ? theme.accent : hasWork ? theme.textSecondary : theme.border }]} />
               </Pressable>
             );
           })}
@@ -230,6 +237,7 @@ function HomeScreen() {
       </Panel>
       <Panel>
         <SectionTitle>{date(day, { dateStyle: 'long' })}</SectionTitle>
+        {ledger.data?.credits.filter(row => row.date === day && !row.voided).map(row => <ThemedText key={row.id}>{t(row.method === 'commission' ? 'ledgerSales' : 'workedDay')} · {formatMoney(row.amount, row.currency)}</ThemedText>)}
         {indexed.get(day)?.length ? indexed.get(day)?.map(shift => <View key={shift.id} style={layout.section}><ShiftDetail shift={shift} earnings={summarizePayroll(indexed.get(day) ?? [], [], { start: day, end: day }, shift.payroll?.currency).earningsByShift.get(shift.id)} />{!organization && shift.endedAt && day === today ? <Button label={t('extendShift')} onPress={() => setExtension(shift)} /> : null}</View>) :
           <ThemedText type="small" themeColor="textSecondary">{t('noShift')}</ThemedText>}
         {ready ? <ThemedText type="small" themeColor="textSecondary">{t('worked')} · {duration(summary.workedMs)}</ThemedText> : null}

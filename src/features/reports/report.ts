@@ -1,3 +1,4 @@
+import { ledgerSummary, type Ledger } from '@/core/payroll/ledger';
 import { currencies, type Currency } from '../../../functions/src/payroll';
 import { zipSync, strToU8 } from 'fflate';
 import { workDate } from '@/core/datetime';
@@ -15,8 +16,10 @@ export type Table = readonly (readonly Cell[])[];
 
 export function payrollTable(
   shifts: readonly Shift[], advances: readonly Advance[], period: DateRange, label: ReportLabels, locale: string, currency: Currency = 'UZS',
+  tracking?: { ledger: Ledger; paymentLabel: string; creditLabel: string; previousLabel: string },
 ): Table {
   const result = summarizePayroll(shifts, advances, period, currency);
+  const tracked = tracking ? ledgerSummary(tracking.ledger, shifts, advances, period, currency) : undefined;
   const major = (amount: bigint | number) => {
     const digits = currencies[currency];
     if (!digits) return amount;
@@ -31,7 +34,7 @@ export function payrollTable(
   const output: Cell[][] = [
     [label.title + ' · ' + currency], [period.start + ' — ' + period.end],
     [label.worked, (result.workedMs / 3600000).toFixed(2)],
-    [label.earned, major(result.earnings)], [label.advances, major(result.advancesTotal)], [label.balance, major(result.remaining)], [],
+    [label.earned, major(tracked?.earned ?? result.earnings)], [label.advances, major(result.advancesTotal)], [label.balance, major(tracked?.currentOutstanding ?? result.remaining)], [],
     [label.shifts], [...headings, label.date, label.start, label.end, label.worked, label.rate, label.earned],
   ];
   for (const shift of shifts) {
@@ -44,6 +47,18 @@ export function payrollTable(
   output.push([], [label.advances], [...headings, label.date, label.amount, label.note]);
   for (const advance of advances) {
     if ((advance.currency ?? 'UZS') === currency && containsDate(period, advance.date)) output.push([...subject(advance), advance.date, major(advance.amount), advance.note]);
+  }
+  if (tracking && tracked) {
+    output.push([], [tracking.paymentLabel, major(tracked.received)], [tracking.previousLabel, major(tracked.previous)], [],
+      [tracking.creditLabel, label.date, label.earned]);
+    for (const row of tracking.ledger.credits) {
+      if (!row.voided && row.currency === currency && containsDate(period, row.date)) output.push([row.method, row.date, major(row.amount)]);
+    }
+    output.push([], [tracking.paymentLabel, label.date, label.amount]);
+    for (const row of tracking.ledger.payments) {
+      const day = workDate(Date.parse(row.at));
+      if (!row.voided && row.currency === currency && containsDate(period, day)) output.push([row.id, day, major(row.amount)]);
+    }
   }
   return output;
 }
